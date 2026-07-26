@@ -27,6 +27,7 @@ def test_init_and_load_default_config(tmp_path: Path):
     assert path == tmp_path / "config.yaml"
     assert config.vllm.command[:2] == ("vllm", "serve")
     assert config.benchmark.kind == "multi-round-qa"
+    assert config.benchmark.time == 3600
     assert (tmp_path / "logs").is_dir()
     assert (tmp_path / "run").is_dir()
     assert (tmp_path / "artifacts").is_dir()
@@ -58,3 +59,60 @@ def test_environment_values_expand_against_process_environment(
     config = load_config(path)
 
     assert config.vllm.env["LD_LIBRARY_PATH"] == "/usr/local/lib:/existing"
+
+
+def test_environment_expansion_matches_whole_variable_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("FOO", "alpha")
+    monkeypatch.setenv("FOO_BAR", "beta")
+    path = initialize_home(tmp_path)
+    text = path.read_text(encoding="utf-8").replace(
+        "HCCL_OP_EXPANSION_MODE: AIV",
+        'HCCL_OP_EXPANSION_MODE: "$FOO_BAR/$FOO/${FOO_BAR}"',
+    )
+    path.write_text(text, encoding="utf-8")
+
+    config = load_config(path)
+
+    assert config.vllm.env["HCCL_OP_EXPANSION_MODE"] == "beta/alpha/beta"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "message"),
+    [
+        ("startup_timeout: 1800", "startup_timeout: nope", "startup_timeout"),
+        ("stop_timeout: 30", "stop_timeout: 0", "stop_timeout"),
+        ("qps: 0.5", "qps: -1", "qps"),
+        (
+            "health_url: http://127.0.0.1:8055/v1/models",
+            "health_url: not-a-url",
+            "health_url",
+        ),
+    ],
+)
+def test_invalid_values_are_reported_as_config_errors(
+    tmp_path: Path, old: str, new: str, message: str
+):
+    path = initialize_home(tmp_path)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8"
+    )
+
+    with pytest.raises(ConfigError, match=message):
+        load_config(path)
+
+
+def test_default_model_matches_served_model_name(tmp_path: Path):
+    config = load_config(initialize_home(tmp_path))
+    flag_index = config.vllm.command.index("--served-model-name")
+
+    assert config.benchmark.model == config.vllm.command[flag_index + 1]
+
+
+def test_default_config_identifies_source_repository(tmp_path: Path):
+    config = load_config(initialize_home(tmp_path))
+
+    assert config.benchmark.source_repository == Path(
+        "/workspace/lmcaches-daily/LMCache-Ascend"
+    )

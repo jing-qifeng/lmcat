@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from contextlib import suppress
 from dataclasses import replace
@@ -60,6 +61,17 @@ def test_start_rejects_second_owned_process(
         manager.start(fake_config, wait=False)
 
 
+def test_start_rejects_ready_endpoint_not_owned_by_lmcat(
+    manager: VLLMProcessManager,
+    fake_config: VLLMConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(manager, "_endpoint_ready", lambda _url: True)
+
+    with pytest.raises(ProcessError, match="already ready but is not owned"):
+        manager.start(fake_config, wait=False)
+
+
 def test_stale_pid_file_is_not_running(
     manager: VLLMProcessManager, fake_config: VLLMConfig
 ):
@@ -100,3 +112,147 @@ def test_start_wait_reports_early_process_exit(
 
     with pytest.raises(ProcessError, match="exited before becoming ready"):
         manager.start(config, wait=True)
+
+
+def test_wait_requires_owned_process_even_when_endpoint_is_ready(
+    manager: VLLMProcessManager,
+    fake_config: VLLMConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    manager.write_state(
+        {
+            "pid": 99_999_999,
+            "started_at": "2026-07-26T00:00:00+00:00",
+            "start_marker": "missing",
+            "command": ["vllm"],
+        }
+    )
+    monkeypatch.setattr(manager, "_endpoint_ready", lambda _url: True)
+
+    with pytest.raises(ProcessError, match="exited before becoming ready"):
+        manager.wait_until_ready(fake_config, timeout=0.1)
+
+
+def test_state_write_failure_terminates_untracked_process(
+    manager: VLLMProcessManager,
+    fake_config: VLLMConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    started_pid: list[int] = []
+
+    def fail_write(state):
+        started_pid.append(state.pid)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(manager, "write_state", fail_write)
+
+    with pytest.raises(ProcessError, match="record vLLM process state"):
+        manager.start(fake_config, wait=False)
+
+    assert started_pid
+    for _ in range(40):
+        try:
+            import os
+
+            os.kill(started_pid[0], 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("untracked process remained alive")
+
+
+def test_lifecycle_lock_excludes_another_manager(tmp_path: Path):
+    first = VLLMProcessManager(tmp_path)
+    second = VLLMProcessManager(tmp_path)
+    acquired = threading.Event()
+
+    def acquire_second():
+        with second.lifecycle_lock():
+            acquired.set()
+
+    with first.lifecycle_lock():
+        thread = threading.Thread(target=acquire_second)
+        thread.start()
+        assert not acquired.wait(0.1)
+    thread.join(timeout=1)
+
+    assert acquired.is_set()
+
+
+def test_force_stop_kills_workers_after_group_leader_exits(
+    manager: VLLMProcessManager, fake_config: VLLMConfig, tmp_path: Path
+):
+    child_pid_path = tmp_path / "worker.pid"
+    worker = (
+        "import os,signal,time,pathlib;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid()));"
+        "time.sleep(30)"
+    )
+    leader = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{worker!r}]);"
+        "time.sleep(30)"
+    )
+    config = replace(fake_config, command=(sys.executable, "-c", leader))
+    manager.start(config, wait=False)
+    for _ in range(40):
+        if child_pid_path.exists():
+            break
+        time.sleep(0.05)
+    child_pid = int(child_pid_path.read_text())
+
+    manager.stop(timeout=0.1, force=True)
+
+    for _ in range(40):
+        try:
+            import os
+
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("worker process remained alive after force stop")
+
+
+def test_force_retry_kills_residual_group_after_graceful_timeout(
+    manager: VLLMProcessManager, fake_config: VLLMConfig, tmp_path: Path
+):
+    child_pid_path = tmp_path / "retry-worker.pid"
+    worker = (
+        "import os,signal,time,pathlib;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid()));"
+        "time.sleep(30)"
+    )
+    leader = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{worker!r}]);"
+        "time.sleep(30)"
+    )
+    config = replace(fake_config, command=(sys.executable, "-c", leader))
+    manager.start(config, wait=False)
+    for _ in range(40):
+        if child_pid_path.exists():
+            break
+        time.sleep(0.05)
+    child_pid = int(child_pid_path.read_text())
+
+    with pytest.raises(ProcessError, match="rerun with --force"):
+        manager.stop(timeout=0.1)
+
+    manager.stop(timeout=0.1, force=True)
+
+    assert not manager.state_path.exists()
+    for _ in range(40):
+        try:
+            import os
+
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("residual worker remained alive after force retry")

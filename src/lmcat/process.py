@@ -8,8 +8,8 @@ import signal
 import subprocess
 import time
 from collections import deque
-from contextlib import suppress
-from dataclasses import asdict, dataclass
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -18,6 +18,11 @@ import httpx
 
 from lmcat.config import VLLMConfig
 from lmcat.paths import ensure_home
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - lmcat only supports Unix-like Linux hosts
+    fcntl = None
 
 
 class ProcessError(RuntimeError):
@@ -31,6 +36,7 @@ class ProcessState:
     start_marker: str
     command: list[str]
     startup_timeout: float
+    termination_requested_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +60,21 @@ def _process_exists(pid: int) -> bool:
         os.kill(pid, 0)
     except (ProcessLookupError, PermissionError):
         return False
+    proc_stat = Path(f"/proc/{pid}/stat")
+    if proc_stat.is_file():
+        with suppress(IndexError, OSError):
+            return (
+                proc_stat.read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+                != "Z"
+            )
+    with suppress(OSError, subprocess.CalledProcessError):
+        result = subprocess.run(
+            ["ps", "-o", "stat=", "-p", str(pid)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return not result.stdout.strip().startswith("Z")
     return True
 
 
@@ -80,13 +101,82 @@ def _process_start_marker(pid: int) -> str | None:
     return marker or None
 
 
+def _group_exists(group_id: int) -> bool:
+    """Return whether a process group has at least one non-zombie member."""
+    proc = Path("/proc")
+    if proc.is_dir():
+        for entry in proc.iterdir():
+            if not entry.name.isdigit():
+                continue
+            with suppress(IndexError, OSError, ValueError):
+                fields = (
+                    (entry / "stat")
+                    .read_text(encoding="utf-8")
+                    .rsplit(")", 1)[1]
+                    .split()
+                )
+                if int(fields[2]) == group_id and fields[0] != "Z":
+                    return True
+        return False
+    with suppress(OSError, subprocess.CalledProcessError):
+        result = subprocess.run(
+            ["ps", "-axo", "pgid=,stat="],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        for line in result.stdout.splitlines():
+            fields = line.split(maxsplit=1)
+            if (
+                len(fields) == 2
+                and int(fields[0]) == group_id
+                and not fields[1].startswith("Z")
+            ):
+                return True
+    return False
+
+
+def _terminate_group(group_id: int, *, timeout: float, force: bool) -> bool:
+    """Terminate a process group and return whether every live member exited."""
+    with suppress(ProcessLookupError):
+        os.killpg(group_id, signal.SIGTERM)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _group_exists(group_id):
+            return True
+        time.sleep(0.05)
+    if not force:
+        return False
+    with suppress(ProcessLookupError):
+        os.killpg(group_id, signal.SIGKILL)
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        if not _group_exists(group_id):
+            return True
+        time.sleep(0.05)
+    return not _group_exists(group_id)
+
+
 class VLLMProcessManager:
     """Start, inspect, log, and stop one owned vLLM process."""
 
     def __init__(self, home: Path):
         self.home = ensure_home(home)
         self.state_path = self.home / "run" / "vllm.json"
+        self.lock_path = self.home / "run" / "vllm.lock"
         self.log_path = self.home / "logs" / "vllm.log"
+
+    @contextmanager
+    def lifecycle_lock(self):
+        """Serialize lifecycle mutations across lmcat processes."""
+        if fcntl is None:
+            raise ProcessError("lifecycle locking is unavailable on this platform")
+        with self.lock_path.open("a+", encoding="utf-8") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
     def write_state(self, state: ProcessState | dict[str, Any]) -> None:
         payload = asdict(state) if isinstance(state, ProcessState) else state
@@ -107,6 +197,7 @@ class VLLMProcessManager:
                 start_marker=str(payload["start_marker"]),
                 command=[str(item) for item in payload.get("command", [])],
                 startup_timeout=float(payload.get("startup_timeout", 1800)),
+                termination_requested_at=payload.get("termination_requested_at"),
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ProcessError(
@@ -157,39 +248,53 @@ class VLLMProcessManager:
         )
 
     def start(self, config: VLLMConfig, *, wait: bool = True) -> ProcessState:
-        existing = self._read_state()
-        if existing is not None and self._is_owned_and_alive(existing):
-            raise ProcessError(f"vLLM is already running with PID {existing.pid}")
-
-        environment = os.environ.copy()
-        environment.update(config.env)
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with self.log_path.open("a", encoding="utf-8") as log_file:
-                process = subprocess.Popen(
-                    config.command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                    env=environment,
-                    start_new_session=True,
-                    text=True,
+        with self.lifecycle_lock():
+            existing = self._read_state()
+            if existing is not None and self._is_owned_and_alive(existing):
+                raise ProcessError(f"vLLM is already running with PID {existing.pid}")
+            if self._endpoint_ready(config.health_url):
+                raise ProcessError(
+                    f"vLLM endpoint {config.health_url} is already ready but is not "
+                    "owned by this lmcat instance"
                 )
-        except OSError as exc:
-            raise ProcessError(f"failed to start vLLM: {exc}") from exc
 
-        marker = _process_start_marker(process.pid)
-        if marker is None:
-            process.terminate()
-            raise ProcessError("started vLLM but could not identify the new process")
-        state = ProcessState(
-            pid=process.pid,
-            started_at=datetime.now(timezone.utc).isoformat(),
-            start_marker=marker,
-            command=list(config.command),
-            startup_timeout=config.startup_timeout,
-        )
-        self.write_state(state)
+            environment = os.environ.copy()
+            environment.update(config.env)
+            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with self.log_path.open("a", encoding="utf-8") as log_file:
+                    process = subprocess.Popen(
+                        config.command,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_file,
+                        stderr=subprocess.STDOUT,
+                        env=environment,
+                        start_new_session=True,
+                        text=True,
+                    )
+            except OSError as exc:
+                raise ProcessError(f"failed to start vLLM: {exc}") from exc
+
+            marker = _process_start_marker(process.pid)
+            if marker is None:
+                _terminate_group(process.pid, timeout=1, force=True)
+                raise ProcessError(
+                    "started vLLM but could not identify the new process"
+                )
+            state = ProcessState(
+                pid=process.pid,
+                started_at=datetime.now(timezone.utc).isoformat(),
+                start_marker=marker,
+                command=list(config.command),
+                startup_timeout=config.startup_timeout,
+            )
+            try:
+                self.write_state(state)
+            except OSError as exc:
+                _terminate_group(process.pid, timeout=1, force=True)
+                raise ProcessError(
+                    f"could not record vLLM process state: {exc}"
+                ) from exc
         if wait:
             self.wait_until_ready(config, timeout=config.startup_timeout)
         return state
@@ -198,42 +303,47 @@ class VLLMProcessManager:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             status = self.status(config)
-            if status.endpoint_ready:
-                return
             if not status.process_alive:
                 raise ProcessError(
                     f"vLLM exited before becoming ready; inspect {self.log_path}"
                 )
+            if status.endpoint_ready:
+                return
             time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
         raise ProcessError(
             f"vLLM did not become ready within {timeout:g}s; inspect {self.log_path}"
         )
 
     def stop(self, *, timeout: float, force: bool = False) -> None:
-        state = self._read_state()
-        if state is None:
-            return
-        if not self._is_owned_and_alive(state):
-            self.state_path.unlink(missing_ok=True)
-            return
-        try:
-            os.killpg(state.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            self.state_path.unlink(missing_ok=True)
-            return
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if not self._is_owned_and_alive(state):
+        with self.lifecycle_lock():
+            state = self._read_state()
+            if state is None:
+                return
+            owned_leader = self._is_owned_and_alive(state)
+            residual_group = (
+                state.termination_requested_at is not None and _group_exists(state.pid)
+            )
+            if not owned_leader and not residual_group:
                 self.state_path.unlink(missing_ok=True)
                 return
-            time.sleep(0.05)
-        if not force:
-            raise ProcessError(
-                f"vLLM did not stop within {timeout:g}s; rerun with --force"
-            )
-        with suppress(ProcessLookupError):
-            os.killpg(state.pid, signal.SIGKILL)
-        self.state_path.unlink(missing_ok=True)
+            if state.termination_requested_at is None:
+                state = replace(
+                    state,
+                    termination_requested_at=datetime.now(timezone.utc).isoformat(),
+                )
+                try:
+                    self.write_state(state)
+                except OSError as exc:
+                    raise ProcessError(
+                        f"could not record vLLM termination state: {exc}"
+                    ) from exc
+            stopped = _terminate_group(state.pid, timeout=timeout, force=force)
+            if not stopped:
+                action = " even after SIGKILL" if force else "; rerun with --force"
+                raise ProcessError(
+                    f"vLLM process group did not stop within {timeout:g}s{action}"
+                )
+            self.state_path.unlink(missing_ok=True)
 
     def read_logs(self, *, lines: int = 100) -> str:
         if lines < 1:

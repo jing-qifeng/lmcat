@@ -7,7 +7,9 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import uuid
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import fmean
@@ -16,6 +18,22 @@ from typing import Protocol
 from lmcat.config import Config
 from lmcat.results import BenchmarkMetrics, ResultRepository, RunStart
 
+MANAGED_FLAGS = frozenset(
+    {
+        "--num-users",
+        "--num-rounds",
+        "--qps",
+        "--shared-system-prompt",
+        "--user-history-prompt",
+        "--answer-len",
+        "--model",
+        "--base-url",
+        "--log-interval",
+        "--output",
+        "--time",
+    }
+)
+
 
 class BenchmarkError(RuntimeError):
     """A benchmark could not run or produce usable results."""
@@ -23,6 +41,55 @@ class BenchmarkError(RuntimeError):
 
 class BenchmarkRunner(Protocol):
     def run(self, *, source_commit: str | None = None) -> BenchmarkMetrics: ...
+
+
+class _TerminationSignal(Exception):
+    def __init__(self, signum: int):
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
+@contextmanager
+def _termination_handlers():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous: dict[int, object] = {}
+
+    def terminate(signum, _frame):
+        raise _TerminationSignal(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        previous[signum] = signal.getsignal(signum)
+        signal.signal(signum, terminate)
+    try:
+        yield
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def terminate_process_group(
+    process: subprocess.Popen[str], *, timeout: float = 5
+) -> None:
+    """Bound cleanup so Ctrl-C cannot hang on a benchmark that ignores TERM."""
+    if process.poll() is not None:
+        return
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.wait(timeout=timeout)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    try:
+        process.wait(timeout=max(1.0, timeout))
+    except subprocess.TimeoutExpired as exc:
+        raise BenchmarkError(
+            f"benchmark process group {process.pid} survived SIGKILL"
+        ) from exc
 
 
 class MultiRoundQARunner:
@@ -64,6 +131,18 @@ class MultiRoundQARunner:
 
     def build_command(self, output: Path) -> list[str]:
         value = self.config.benchmark
+        conflicting = sorted(
+            token
+            for token in (*value.command, *value.extra_args)
+            if any(
+                token == flag or token.startswith(f"{flag}=") for flag in MANAGED_FLAGS
+            )
+        )
+        if conflicting:
+            raise BenchmarkError(
+                "these benchmark flags are managed by lmcat and cannot appear in "
+                f"command or extra_args: {', '.join(conflicting)}"
+            )
         command = [
             *value.command,
             "--num-users",
@@ -91,6 +170,23 @@ class MultiRoundQARunner:
             command.extend(["--time", str(value.time)])
         command.extend(value.extra_args)
         return command
+
+    def source_commit(self) -> str | None:
+        repository = self.config.benchmark.source_repository
+        if repository is None:
+            return None
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(repository), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            return None
+        commit = result.stdout.strip()
+        return commit or None
 
     @staticmethod
     def summarize(path: Path) -> BenchmarkMetrics:
@@ -163,14 +259,17 @@ class MultiRoundQARunner:
             base_url=self.config.benchmark.base_url,
             parameters=self.parameters(),
             config_path=str(self.config.path),
-            source_commit=source_commit,
+            source_commit=source_commit or self.source_commit(),
         )
         run_id = self.repository.start_run(
             start, csv_path=str(csv_path), log_path=str(log_path)
         )
         process: subprocess.Popen[str] | None = None
         try:
-            with log_path.open("w", encoding="utf-8") as log:
+            with (
+                _termination_handlers(),
+                log_path.open("w", encoding="utf-8") as log,
+            ):
                 process = subprocess.Popen(
                     self.build_command(csv_path),
                     stdin=subprocess.DEVNULL,
@@ -195,17 +294,26 @@ class MultiRoundQARunner:
             return metrics
         except KeyboardInterrupt:
             if process is not None and process.poll() is None:
-                os.killpg(process.pid, signal.SIGTERM)
-                process.wait()
+                terminate_process_group(process)
             message = f"benchmark interrupted; inspect {log_path}"
             self.repository.fail_run(run_id, message)
             raise
+        except _TerminationSignal as exc:
+            if process is not None and process.poll() is None:
+                terminate_process_group(process)
+            signal_name = signal.Signals(exc.signum).name
+            message = f"benchmark interrupted by {signal_name}; inspect {log_path}"
+            self.repository.fail_run(run_id, message)
+            raise BenchmarkError(message) from exc
         except (BenchmarkError, OSError) as exc:
             message = str(exc)
             self.repository.fail_run(run_id, message)
             if isinstance(exc, BenchmarkError):
                 raise
             raise BenchmarkError(f"failed to start benchmark: {exc}") from exc
+        finally:
+            if process is not None and process.poll() is None:
+                terminate_process_group(process)
 
 
 def create_runner(config: Config, repository: ResultRepository) -> BenchmarkRunner:

@@ -109,16 +109,21 @@ benchmark:
   shared_system_prompt: 1000
   user_history_prompt: 500
   answer_len: 500
-  model: /workspace/models/Qwen3-32B
+  model: Qwen3-32B
   base_url: http://127.0.0.1:8055/v1
-  time: null
+  time: 3600
   log_interval: 30
   extra_args: []
+  source_repository: /workspace/lmcaches-daily/LMCache-Ascend
 ```
 
 这些字段会映射到官方脚本的同名参数。`extra_args` 可传入官方脚本的其他开关。
-不要在 `command` 中重复写 benchmark 参数或 `--output`，输出路径由 `lmcat`
-为每次运行单独生成。
+`time` 是每轮测试的秒数；官方脚本在未设置该参数时会持续运行，因此示例使用有限的
+3600 秒。不要在 `command` 或 `extra_args` 中重复写由 `lmcat` 管理的
+benchmark 参数或 `--output`，输出路径由 `lmcat` 为每次运行单独生成。
+
+若 `source_repository` 指向 Git 仓库，`lmcat` 会在每次测试开始时读取其 HEAD
+提交号并和结果一起保存。
 
 ## 命令
 

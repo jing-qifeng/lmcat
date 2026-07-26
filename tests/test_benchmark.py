@@ -1,13 +1,20 @@
 from __future__ import annotations
 
 import csv
+import signal
+import subprocess
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from lmcat.benchmark import BenchmarkError, MultiRoundQARunner
+from lmcat.benchmark import (
+    BenchmarkError,
+    MultiRoundQARunner,
+    terminate_process_group,
+)
 from lmcat.config import BenchmarkConfig, Config, VLLMConfig
 from lmcat.results import ResultRepository
 
@@ -152,3 +159,83 @@ def test_registry_rejects_unknown_benchmark(
 
     with pytest.raises(BenchmarkError, match="unsupported benchmark"):
         MultiRoundQARunner.for_config(config, ResultRepository(tmp_path / "db.sqlite"))
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ("--output", "/tmp/redirected.csv"),
+        ("--qps=99",),
+        ("--num-users", "1"),
+    ],
+)
+def test_managed_flags_cannot_be_overridden(
+    runner: MultiRoundQARunner,
+    benchmark_config: BenchmarkConfig,
+    tmp_path: Path,
+    extra_args: tuple[str, ...],
+):
+    runner.config = replace(
+        runner.config,
+        benchmark=replace(benchmark_config, extra_args=extra_args),
+    )
+
+    with pytest.raises(BenchmarkError, match="managed by lmcat"):
+        runner.build_command(tmp_path / "summary.csv")
+
+
+def test_source_commit_is_discovered_from_configured_repository(
+    runner: MultiRoundQARunner, benchmark_config: BenchmarkConfig, tmp_path: Path
+):
+    repository_path = tmp_path / "LMCache-Ascend"
+    repository_path.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repository_path, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "test@example.com"],
+        cwd=repository_path,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "config", "user.name", "Test"],
+        cwd=repository_path,
+        check=True,
+    )
+    (repository_path / "README").write_text("test", encoding="utf-8")
+    subprocess.run(["git", "add", "README"], cwd=repository_path, check=True)
+    subprocess.run(["git", "commit", "-qm", "test"], cwd=repository_path, check=True)
+    expected = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repository_path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    runner.config = replace(
+        runner.config,
+        benchmark=replace(benchmark_config, source_repository=repository_path),
+    )
+
+    assert runner.source_commit() == expected
+
+
+def test_process_group_cleanup_escalates_without_hanging():
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import signal,time;"
+                "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+                "time.sleep(30)"
+            ),
+        ],
+        start_new_session=True,
+    )
+    time.sleep(0.05)
+    started = time.monotonic()
+
+    terminate_process_group(process, timeout=0.1)
+
+    assert time.monotonic() - started < 2
+    assert process.poll() is not None
+    assert process.returncode == -signal.SIGKILL

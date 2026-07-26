@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import yaml
 
@@ -61,11 +63,12 @@ benchmark:
   shared_system_prompt: 1000
   user_history_prompt: 500
   answer_len: 500
-  model: /workspace/models/Qwen3-32B
+  model: Qwen3-32B
   base_url: http://127.0.0.1:8055/v1
-  time: null
+  time: 3600
   log_interval: 30
   extra_args: []
+  source_repository: /workspace/lmcaches-daily/LMCache-Ascend
 """
 
 
@@ -97,6 +100,7 @@ class BenchmarkConfig:
     time: int | None
     log_interval: int
     extra_args: tuple[str, ...]
+    source_repository: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -141,15 +145,58 @@ def _expand_environment(values: Any) -> dict[str, str]:
     mapping = _mapping(values or {}, "vllm.env")
     expanded: dict[str, str] = {}
     environment = dict(os.environ)
+    variable = re.compile(
+        r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+    )
     for key, value in mapping.items():
         if not isinstance(key, str) or not isinstance(value, (str, int, float, bool)):
             raise ConfigError("vllm.env keys and values must be scalar values")
-        text = str(value)
-        for env_key, env_value in {**environment, **expanded}.items():
-            text = text.replace(f"${env_key}", env_value)
-            text = text.replace(f"${{{env_key}}}", env_value)
-        expanded[key] = text
+        available = {**environment, **expanded}
+        expanded[key] = variable.sub(
+            lambda match, values=available: values.get(
+                match.group(1) or match.group(2), ""
+            ),
+            str(value),
+        )
     return expanded
+
+
+def _positive_float(value: Any, name: str) -> float:
+    try:
+        converted = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name} must be a positive number") from exc
+    if converted <= 0:
+        raise ConfigError(f"{name} must be greater than zero")
+    return converted
+
+
+def _positive_int(value: Any, name: str) -> int:
+    try:
+        converted = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name} must be a positive integer") from exc
+    if converted <= 0:
+        raise ConfigError(f"{name} must be greater than zero")
+    return converted
+
+
+def _non_negative_int(value: Any, name: str) -> int:
+    try:
+        converted = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name} must be a non-negative integer") from exc
+    if converted < 0:
+        raise ConfigError(f"{name} must be zero or greater")
+    return converted
+
+
+def _http_url(value: Any, name: str) -> str:
+    text = str(value)
+    parsed = urlparse(text)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ConfigError(f"{name} must be an absolute http:// or https:// URL")
+    return text
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -170,36 +217,65 @@ def load_config(path: Path | None = None) -> Config:
     vllm = VLLMConfig(
         command=_command(_required(vllm_raw, "command", "vllm"), "vllm.command"),
         env=_expand_environment(vllm_raw.get("env", {})),
-        health_url=str(_required(vllm_raw, "health_url", "vllm")),
-        startup_timeout=float(vllm_raw.get("startup_timeout", 1800)),
-        stop_timeout=float(vllm_raw.get("stop_timeout", 30)),
+        health_url=_http_url(
+            _required(vllm_raw, "health_url", "vllm"), "vllm.health_url"
+        ),
+        startup_timeout=_positive_float(
+            vllm_raw.get("startup_timeout", 1800), "vllm.startup_timeout"
+        ),
+        stop_timeout=_positive_float(
+            vllm_raw.get("stop_timeout", 30), "vllm.stop_timeout"
+        ),
     )
     benchmark = BenchmarkConfig(
         kind=str(_required(benchmark_raw, "kind", "benchmark")),
         command=_command(
             _required(benchmark_raw, "command", "benchmark"), "benchmark.command"
         ),
-        num_users=int(_required(benchmark_raw, "num_users", "benchmark")),
-        num_rounds=int(_required(benchmark_raw, "num_rounds", "benchmark")),
-        qps=float(_required(benchmark_raw, "qps", "benchmark")),
-        shared_system_prompt=int(
-            _required(benchmark_raw, "shared_system_prompt", "benchmark")
+        num_users=_positive_int(
+            _required(benchmark_raw, "num_users", "benchmark"),
+            "benchmark.num_users",
         ),
-        user_history_prompt=int(
-            _required(benchmark_raw, "user_history_prompt", "benchmark")
+        num_rounds=_positive_int(
+            _required(benchmark_raw, "num_rounds", "benchmark"),
+            "benchmark.num_rounds",
         ),
-        answer_len=int(_required(benchmark_raw, "answer_len", "benchmark")),
+        qps=_positive_float(
+            _required(benchmark_raw, "qps", "benchmark"), "benchmark.qps"
+        ),
+        shared_system_prompt=_non_negative_int(
+            _required(benchmark_raw, "shared_system_prompt", "benchmark"),
+            "benchmark.shared_system_prompt",
+        ),
+        user_history_prompt=_non_negative_int(
+            _required(benchmark_raw, "user_history_prompt", "benchmark"),
+            "benchmark.user_history_prompt",
+        ),
+        answer_len=_positive_int(
+            _required(benchmark_raw, "answer_len", "benchmark"),
+            "benchmark.answer_len",
+        ),
         model=str(_required(benchmark_raw, "model", "benchmark")),
-        base_url=str(_required(benchmark_raw, "base_url", "benchmark")),
+        base_url=_http_url(
+            _required(benchmark_raw, "base_url", "benchmark"),
+            "benchmark.base_url",
+        ),
         time=(
-            int(benchmark_raw["time"])
+            _positive_int(benchmark_raw["time"], "benchmark.time")
             if benchmark_raw.get("time") is not None
             else None
         ),
-        log_interval=int(benchmark_raw.get("log_interval", 30)),
+        log_interval=_positive_int(
+            benchmark_raw.get("log_interval", 30), "benchmark.log_interval"
+        ),
         extra_args=_command(benchmark_raw.get("extra_args", []), "benchmark.extra_args")
         if benchmark_raw.get("extra_args")
         else (),
+        source_repository=(
+            Path(str(benchmark_raw["source_repository"])).expanduser()
+            if benchmark_raw.get("source_repository")
+            else None
+        ),
     )
     return Config(
         path=config_path,
