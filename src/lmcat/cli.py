@@ -1,0 +1,326 @@
+"""The lmcat command-line interface."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from lmcat.benchmark import BenchmarkError, create_runner, print_metrics
+from lmcat.config import Config, ConfigError, initialize_home, load_config
+from lmcat.paths import get_home
+from lmcat.process import ProcessError, VLLMProcessManager
+from lmcat.results import ResultRepository
+
+app = typer.Typer(
+    name="lmcat",
+    help="Run repeatable LMCache-Ascend tests on Linux.",
+    no_args_is_help=True,
+    pretty_exceptions_show_locals=False,
+)
+vllm_app = typer.Typer(help="Manage the configured background vLLM service.")
+bench_app = typer.Typer(help="Run a configured benchmark and persist its results.")
+res_app = typer.Typer(
+    help="List or export benchmark results.", invoke_without_command=True
+)
+app.add_typer(vllm_app, name="vllm")
+app.add_typer(bench_app, name="bench")
+app.add_typer(res_app, name="res")
+
+# Keep the summary table useful even when output is captured without a real TTY.
+console = Console(width=160)
+
+
+@dataclass
+class CLIContext:
+    config_path: Path | None
+
+
+@app.callback()
+def root(
+    ctx: typer.Context,
+    config: Annotated[
+        Path | None,
+        typer.Option(
+            "--config",
+            "-c",
+            help="Use this config.yaml instead of $LMCAT_HOME/config.yaml.",
+            dir_okay=False,
+            resolve_path=True,
+        ),
+    ] = None,
+) -> None:
+    """Select the configuration shared by this command invocation."""
+    ctx.obj = CLIContext(config_path=config)
+
+
+def _fail(message: str, *, code: int = 2) -> None:
+    typer.echo(f"Error: {message}", err=True)
+    raise typer.Exit(code)
+
+
+def _config(ctx: typer.Context) -> Config:
+    context: CLIContext = ctx.find_root().obj
+    try:
+        return load_config(context.config_path)
+    except ConfigError as exc:
+        _fail(str(exc))
+
+
+def _repository(config: Config) -> ResultRepository:
+    return ResultRepository(config.home / "lmcat.db")
+
+
+@app.command("init")
+def init_command() -> None:
+    """Create $LMCAT_HOME/config.yaml and the runtime directory layout."""
+    try:
+        path = initialize_home(get_home())
+    except ConfigError as exc:
+        _fail(str(exc))
+    typer.echo(f"Created {path}")
+    typer.echo("Edit the vLLM and benchmark settings before running lmcat.")
+
+
+@vllm_app.command("start")
+def vllm_start(
+    ctx: typer.Context,
+    no_wait: Annotated[
+        bool,
+        typer.Option(
+            "--no-wait",
+            help="Return immediately instead of waiting for the HTTP endpoint.",
+        ),
+    ] = False,
+) -> None:
+    """Start vLLM in the background and wait until its endpoint is ready."""
+    config = _config(ctx)
+    manager = VLLMProcessManager(config.home)
+    try:
+        state = manager.start(config.vllm, wait=not no_wait)
+    except ProcessError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Started vLLM with PID {state.pid}")
+    if not no_wait:
+        typer.echo(f"Ready: {config.vllm.health_url}")
+
+
+@vllm_app.command("status")
+def vllm_status(ctx: typer.Context) -> None:
+    """Show owned-process and HTTP-readiness state for vLLM."""
+    config = _config(ctx)
+    manager = VLLMProcessManager(config.home)
+    try:
+        status = manager.status(config.vllm)
+    except ProcessError as exc:
+        _fail(str(exc), code=1)
+    table = Table(title="vLLM status", show_header=False)
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    table.add_row("State", status.state)
+    table.add_row("PID", str(status.pid) if status.pid is not None else "-")
+    table.add_row("Process alive", "yes" if status.process_alive else "no")
+    table.add_row("Endpoint ready", "yes" if status.endpoint_ready else "no")
+    table.add_row("Health URL", config.vllm.health_url)
+    table.add_row("Started at", status.started_at or "-")
+    console.print(table)
+
+
+@vllm_app.command("logs")
+def vllm_logs(
+    ctx: typer.Context,
+    lines: Annotated[
+        int, typer.Option("--lines", "-n", min=1, help="Number of recent lines.")
+    ] = 100,
+    follow: Annotated[
+        bool, typer.Option("--follow", "-f", help="Keep printing appended log lines.")
+    ] = False,
+) -> None:
+    """Print vLLM stdout/stderr captured by lmcat."""
+    config = _config(ctx)
+    manager = VLLMProcessManager(config.home)
+    try:
+        typer.echo(manager.read_logs(lines=lines), nl=False)
+    except ProcessError as exc:
+        _fail(str(exc))
+    if not follow:
+        return
+    try:
+        with manager.log_path.open(encoding="utf-8", errors="replace") as stream:
+            stream.seek(0, 2)
+            while True:
+                line = stream.readline()
+                if line:
+                    typer.echo(line, nl=False)
+                else:
+                    time.sleep(0.25)
+    except FileNotFoundError:
+        _fail(f"log file does not exist: {manager.log_path}", code=1)
+    except KeyboardInterrupt:
+        return
+
+
+@vllm_app.command("stop")
+def vllm_stop(
+    ctx: typer.Context,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Send SIGKILL only if the graceful stop timeout expires.",
+        ),
+    ] = False,
+) -> None:
+    """Stop only the vLLM process whose identity was recorded by lmcat."""
+    config = _config(ctx)
+    manager = VLLMProcessManager(config.home)
+    try:
+        manager.stop(timeout=config.vllm.stop_timeout, force=force)
+    except ProcessError as exc:
+        _fail(str(exc), code=1)
+    typer.echo("vLLM stopped")
+
+
+@vllm_app.command("restart")
+def vllm_restart(ctx: typer.Context) -> None:
+    """Gracefully stop the owned vLLM process, then start and await readiness."""
+    config = _config(ctx)
+    manager = VLLMProcessManager(config.home)
+    try:
+        manager.stop(timeout=config.vllm.stop_timeout)
+        state = manager.start(config.vllm, wait=True)
+    except ProcessError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Restarted vLLM with PID {state.pid}")
+
+
+def _run_benchmark(config: Config) -> None:
+    repository = _repository(config)
+    try:
+        metrics = create_runner(config, repository).run()
+    except BenchmarkError as exc:
+        _fail(str(exc), code=1)
+    print_metrics(metrics)
+
+
+@bench_app.command("run")
+def bench_run(
+    ctx: typer.Context,
+    benchmark: Annotated[
+        str | None,
+        typer.Argument(
+            help="Runner name; defaults to benchmark.kind from config.yaml."
+        ),
+    ] = None,
+) -> None:
+    """Run one benchmark in the foreground and store artifacts plus metrics."""
+    config = _config(ctx)
+    if benchmark is not None:
+        config = replace(config, benchmark=replace(config.benchmark, kind=benchmark))
+    _run_benchmark(config)
+
+
+@vllm_app.command("busy")
+def vllm_busy(
+    ctx: typer.Context,
+    once: Annotated[
+        bool,
+        typer.Option(
+            "--once",
+            help="Run one benchmark instead of repeating until Ctrl-C.",
+        ),
+    ] = False,
+) -> None:
+    """Ensure vLLM is ready, then repeatedly benchmark to keep the NPU busy."""
+    config = _config(ctx)
+    manager = VLLMProcessManager(config.home)
+    try:
+        status = manager.status(config.vllm)
+        if not status.endpoint_ready:
+            if status.process_alive:
+                manager.wait_until_ready(
+                    config.vllm, timeout=config.vllm.startup_timeout
+                )
+            else:
+                manager.start(config.vllm, wait=True)
+        typer.echo("vLLM is ready; starting busy workload (Ctrl-C to stop).")
+        while True:
+            _run_benchmark(config)
+            if once:
+                return
+    except ProcessError as exc:
+        _fail(str(exc), code=1)
+    except KeyboardInterrupt:
+        typer.echo("\nBusy workload stopped.")
+
+
+def _print_results(config: Config, *, full: bool, limit: int) -> None:
+    try:
+        rows = _repository(config).list_runs(full=full, limit=limit)
+    except (RuntimeError, ValueError) as exc:
+        _fail(str(exc), code=1)
+    if not rows:
+        typer.echo("No benchmark results.")
+        return
+    table = Table(title="Benchmark results")
+    for heading in rows[0]:
+        table.add_column(heading)
+    for row in rows:
+        table.add_row(
+            *(str(value) if value is not None else "-" for value in row.values())
+        )
+    console.print(table)
+
+
+@res_app.callback()
+def res_list(
+    ctx: typer.Context,
+    full: Annotated[
+        bool, typer.Option("--full", help="Show every stored field.")
+    ] = False,
+    limit: Annotated[
+        int, typer.Option("--limit", min=1, help="Maximum number of newest rows.")
+    ] = 50,
+) -> None:
+    """List recent benchmark runs when no result subcommand is supplied."""
+    if ctx.invoked_subcommand is None:
+        _print_results(_config(ctx), full=full, limit=limit)
+
+
+@res_app.command("xlsx")
+def res_xlsx(
+    ctx: typer.Context,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Destination; defaults to ./lmcat-results-TIMESTAMP.xlsx.",
+            dir_okay=False,
+        ),
+    ] = None,
+) -> None:
+    """Export all benchmark rows to an Excel workbook."""
+    config = _config(ctx)
+    if output is None:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        output = Path.cwd() / f"lmcat-results-{timestamp}.xlsx"
+    try:
+        path = _repository(config).export_xlsx(output)
+    except (OSError, RuntimeError) as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Exported {path}")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()
