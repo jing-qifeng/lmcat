@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from statistics import fmean
 from typing import Protocol
 
 from lmcat.config import Config
+from lmcat.process import process_group_belongs_to_session
 from lmcat.results import BenchmarkMetrics, ResultRepository, RunStart
 
 MANAGED_FLAGS = frozenset(
@@ -73,23 +75,25 @@ def terminate_process_group(
     process: subprocess.Popen[str], *, timeout: float = 5
 ) -> None:
     """Bound cleanup so Ctrl-C cannot hang on a benchmark that ignores TERM."""
-    if process.poll() is not None:
+    if not process_group_belongs_to_session(process.pid, process.pid):
         return
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
-    try:
-        process.wait(timeout=timeout)
-        return
-    except subprocess.TimeoutExpired:
-        pass
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        process.poll()
+        if not process_group_belongs_to_session(process.pid, process.pid):
+            return
+        time.sleep(0.05)
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
-    try:
-        process.wait(timeout=max(1.0, timeout))
-    except subprocess.TimeoutExpired as exc:
-        raise BenchmarkError(
-            f"benchmark process group {process.pid} survived SIGKILL"
-        ) from exc
+    deadline = time.monotonic() + max(1.0, timeout)
+    while time.monotonic() < deadline:
+        process.poll()
+        if not process_group_belongs_to_session(process.pid, process.pid):
+            return
+        time.sleep(0.05)
+    raise BenchmarkError(f"benchmark process group {process.pid} survived SIGKILL")
 
 
 class MultiRoundQARunner:
@@ -312,7 +316,9 @@ class MultiRoundQARunner:
                 raise
             raise BenchmarkError(f"failed to start benchmark: {exc}") from exc
         finally:
-            if process is not None and process.poll() is None:
+            if process is not None and process_group_belongs_to_session(
+                process.pid, process.pid
+            ):
                 terminate_process_group(process)
 
 

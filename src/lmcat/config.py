@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -166,7 +167,7 @@ def _positive_float(value: Any, name: str) -> float:
         converted = float(value)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"{name} must be a positive number") from exc
-    if converted <= 0:
+    if not isfinite(converted) or converted <= 0:
         raise ConfigError(f"{name} must be greater than zero")
     return converted
 

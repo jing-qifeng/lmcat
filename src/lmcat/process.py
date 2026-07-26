@@ -36,6 +36,7 @@ class ProcessState:
     start_marker: str
     command: list[str]
     startup_timeout: float
+    session_id: int
     termination_requested_at: str | None = None
 
 
@@ -101,8 +102,8 @@ def _process_start_marker(pid: int) -> str | None:
     return marker or None
 
 
-def _group_exists(group_id: int) -> bool:
-    """Return whether a process group has at least one non-zombie member."""
+def process_group_belongs_to_session(group_id: int, session_id: int) -> bool:
+    """Return whether this session still has a live member in the process group."""
     proc = Path("/proc")
     if proc.is_dir():
         for entry in proc.iterdir():
@@ -115,34 +116,44 @@ def _group_exists(group_id: int) -> bool:
                     .rsplit(")", 1)[1]
                     .split()
                 )
-                if int(fields[2]) == group_id and fields[0] != "Z":
+                if (
+                    int(fields[2]) == group_id
+                    and int(fields[3]) == session_id
+                    and fields[0] != "Z"
+                ):
                     return True
         return False
     with suppress(OSError, subprocess.CalledProcessError):
         result = subprocess.run(
-            ["ps", "-axo", "pgid=,stat="],
+            ["ps", "-axo", "pid=,pgid=,stat="],
             check=True,
             capture_output=True,
             text=True,
         )
         for line in result.stdout.splitlines():
-            fields = line.split(maxsplit=1)
-            if (
-                len(fields) == 2
-                and int(fields[0]) == group_id
-                and not fields[1].startswith("Z")
-            ):
-                return True
+            fields = line.split(maxsplit=2)
+            if len(fields) != 3:
+                continue
+            pid, process_group, status = int(fields[0]), int(fields[1]), fields[2]
+            with suppress(ProcessLookupError, PermissionError):
+                if (
+                    process_group == group_id
+                    and os.getsid(pid) == session_id
+                    and not status.startswith("Z")
+                ):
+                    return True
     return False
 
 
-def _terminate_group(group_id: int, *, timeout: float, force: bool) -> bool:
+def _terminate_group(
+    group_id: int, session_id: int, *, timeout: float, force: bool
+) -> bool:
     """Terminate a process group and return whether every live member exited."""
     with suppress(ProcessLookupError):
         os.killpg(group_id, signal.SIGTERM)
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if not _group_exists(group_id):
+        if not process_group_belongs_to_session(group_id, session_id):
             return True
         time.sleep(0.05)
     if not force:
@@ -151,10 +162,10 @@ def _terminate_group(group_id: int, *, timeout: float, force: bool) -> bool:
         os.killpg(group_id, signal.SIGKILL)
     deadline = time.monotonic() + max(1.0, timeout)
     while time.monotonic() < deadline:
-        if not _group_exists(group_id):
+        if not process_group_belongs_to_session(group_id, session_id):
             return True
         time.sleep(0.05)
-    return not _group_exists(group_id)
+    return not process_group_belongs_to_session(group_id, session_id)
 
 
 class VLLMProcessManager:
@@ -197,6 +208,7 @@ class VLLMProcessManager:
                 start_marker=str(payload["start_marker"]),
                 command=[str(item) for item in payload.get("command", [])],
                 startup_timeout=float(payload.get("startup_timeout", 1800)),
+                session_id=int(payload.get("session_id", payload["pid"])),
                 termination_requested_at=payload.get("termination_requested_at"),
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -277,7 +289,7 @@ class VLLMProcessManager:
 
             marker = _process_start_marker(process.pid)
             if marker is None:
-                _terminate_group(process.pid, timeout=1, force=True)
+                _terminate_group(process.pid, process.pid, timeout=1, force=True)
                 raise ProcessError(
                     "started vLLM but could not identify the new process"
                 )
@@ -287,11 +299,12 @@ class VLLMProcessManager:
                 start_marker=marker,
                 command=list(config.command),
                 startup_timeout=config.startup_timeout,
+                session_id=os.getsid(process.pid),
             )
             try:
                 self.write_state(state)
             except OSError as exc:
-                _terminate_group(process.pid, timeout=1, force=True)
+                _terminate_group(process.pid, process.pid, timeout=1, force=True)
                 raise ProcessError(
                     f"could not record vLLM process state: {exc}"
                 ) from exc
@@ -320,8 +333,8 @@ class VLLMProcessManager:
             if state is None:
                 return
             owned_leader = self._is_owned_and_alive(state)
-            residual_group = (
-                state.termination_requested_at is not None and _group_exists(state.pid)
+            residual_group = process_group_belongs_to_session(
+                state.pid, state.session_id
             )
             if not owned_leader and not residual_group:
                 self.state_path.unlink(missing_ok=True)
@@ -337,7 +350,9 @@ class VLLMProcessManager:
                     raise ProcessError(
                         f"could not record vLLM termination state: {exc}"
                     ) from exc
-            stopped = _terminate_group(state.pid, timeout=timeout, force=force)
+            stopped = _terminate_group(
+                state.pid, state.session_id, timeout=timeout, force=force
+            )
             if not stopped:
                 action = " even after SIGKILL" if force else "; rerun with --force"
                 raise ProcessError(

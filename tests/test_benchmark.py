@@ -239,3 +239,37 @@ def test_process_group_cleanup_escalates_without_hanging():
     assert time.monotonic() - started < 2
     assert process.poll() is not None
     assert process.returncode == -signal.SIGKILL
+
+
+def test_process_group_cleanup_kills_worker_after_leader_exits(tmp_path: Path):
+    child_pid_path = tmp_path / "benchmark-worker.pid"
+    worker = (
+        "import os,signal,time,pathlib;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid()));"
+        "time.sleep(30)"
+    )
+    leader = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{worker!r}]);"
+        "time.sleep(30)"
+    )
+    process = subprocess.Popen([sys.executable, "-c", leader], start_new_session=True)
+    for _ in range(40):
+        if child_pid_path.exists():
+            break
+        time.sleep(0.05)
+    child_pid = int(child_pid_path.read_text())
+
+    terminate_process_group(process, timeout=0.1)
+
+    for _ in range(40):
+        try:
+            import os
+
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("benchmark worker survived process-group cleanup")

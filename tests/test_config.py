@@ -82,8 +82,10 @@ def test_environment_expansion_matches_whole_variable_names(
     ("old", "new", "message"),
     [
         ("startup_timeout: 1800", "startup_timeout: nope", "startup_timeout"),
+        ("startup_timeout: 1800", "startup_timeout: .inf", "startup_timeout"),
         ("stop_timeout: 30", "stop_timeout: 0", "stop_timeout"),
         ("qps: 0.5", "qps: -1", "qps"),
+        ("qps: 0.5", "qps: .nan", "qps"),
         (
             "health_url: http://127.0.0.1:8055/v1/models",
             "health_url: not-a-url",

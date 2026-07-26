@@ -256,3 +256,41 @@ def test_force_retry_kills_residual_group_after_graceful_timeout(
         time.sleep(0.05)
     else:
         pytest.fail("residual worker remained alive after force retry")
+
+
+def test_stop_kills_residual_group_when_leader_crashed_before_first_stop(
+    manager: VLLMProcessManager, fake_config: VLLMConfig, tmp_path: Path
+):
+    child_pid_path = tmp_path / "crash-worker.pid"
+    worker = (
+        "import os,signal,time,pathlib;"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        f"pathlib.Path({str(child_pid_path)!r}).write_text(str(os.getpid()));"
+        "time.sleep(30)"
+    )
+    leader = (
+        "import subprocess,sys,time;"
+        f"subprocess.Popen([sys.executable,'-c',{worker!r}]);"
+        "time.sleep(0.1)"
+    )
+    config = replace(fake_config, command=(sys.executable, "-c", leader))
+    manager.start(config, wait=False)
+    for _ in range(40):
+        if child_pid_path.exists():
+            break
+        time.sleep(0.05)
+    child_pid = int(child_pid_path.read_text())
+    time.sleep(0.15)
+
+    manager.stop(timeout=0.1, force=True)
+
+    for _ in range(40):
+        try:
+            import os
+
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("worker survived after its crashed leader was stopped")
