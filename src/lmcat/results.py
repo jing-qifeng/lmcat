@@ -11,7 +11,7 @@ from typing import Any
 
 from openpyxl import Workbook
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 FULL_COLUMNS = (
     "id",
@@ -22,8 +22,12 @@ FULL_COLUMNS = (
     "model",
     "base_url",
     "source_commit",
+    "lmcache_version",
     "config_path",
     "parameters_json",
+    "vllm_command_json",
+    "vllm_env_json",
+    "benchmark_command_json",
     "csv_path",
     "log_path",
     "error",
@@ -33,6 +37,7 @@ FULL_COLUMNS = (
     "output_tokens_per_second",
     "average_generation_throughput",
     "average_ttft",
+    "average_tpot_ms",
 )
 
 SUMMARY_COLUMNS = (
@@ -56,6 +61,10 @@ class RunStart:
     parameters: dict[str, Any]
     config_path: str
     source_commit: str | None = None
+    lmcache_version: str | None = None
+    vllm_command: list[str] | None = None
+    vllm_env: dict[str, str] | None = None
+    benchmark_command: list[str] | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,7 @@ class BenchmarkMetrics:
     output_tokens_per_second: float
     average_generation_throughput: float
     average_ttft: float
+    average_tpot_ms: float = 0.0
 
 
 def _now() -> str:
@@ -102,8 +112,12 @@ class ResultRepository:
                     model TEXT NOT NULL,
                     base_url TEXT NOT NULL,
                     source_commit TEXT,
+                    lmcache_version TEXT,
                     config_path TEXT NOT NULL,
                     parameters_json TEXT NOT NULL,
+                    vllm_command_json TEXT NOT NULL,
+                    vllm_env_json TEXT NOT NULL,
+                    benchmark_command_json TEXT NOT NULL,
                     csv_path TEXT NOT NULL,
                     log_path TEXT NOT NULL,
                     error TEXT,
@@ -112,7 +126,8 @@ class ResultRepository:
                     input_tokens_per_second REAL,
                     output_tokens_per_second REAL,
                     average_generation_throughput REAL,
-                    average_ttft REAL
+                    average_ttft REAL,
+                    average_tpot_ms REAL
                 );
                 """
             )
@@ -134,8 +149,10 @@ class ResultRepository:
                 """
                 INSERT INTO benchmark_runs (
                     started_at, status, benchmark, model, base_url,
-                    source_commit, config_path, parameters_json, csv_path, log_path
-                ) VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_commit, lmcache_version, config_path, parameters_json,
+                    vllm_command_json, vllm_env_json, benchmark_command_json,
+                    csv_path, log_path
+                ) VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     _now(),
@@ -143,8 +160,12 @@ class ResultRepository:
                     run.model,
                     run.base_url,
                     run.source_commit,
+                    run.lmcache_version,
                     run.config_path,
                     json.dumps(run.parameters, ensure_ascii=False, sort_keys=True),
+                    json.dumps(run.vllm_command or [], ensure_ascii=False),
+                    json.dumps(run.vllm_env or {}, ensure_ascii=False, sort_keys=True),
+                    json.dumps(run.benchmark_command or [], ensure_ascii=False),
                     csv_path,
                     log_path,
                 ),
@@ -164,7 +185,8 @@ class ResultRepository:
                     input_tokens_per_second = ?,
                     output_tokens_per_second = ?,
                     average_generation_throughput = ?,
-                    average_ttft = ?
+                    average_ttft = ?,
+                    average_tpot_ms = ?
                 WHERE id = ?
                 """,
                 (
@@ -175,6 +197,7 @@ class ResultRepository:
                     values["output_tokens_per_second"],
                     values["average_generation_throughput"],
                     values["average_ttft"],
+                    values["average_tpot_ms"],
                     run_id,
                 ),
             )
@@ -207,13 +230,33 @@ class ResultRepository:
         if full:
             for row in result:
                 row["parameters"] = json.loads(row.pop("parameters_json"))
+                row["vllm_command"] = json.loads(row.pop("vllm_command_json"))
+                row["vllm_env"] = json.loads(row.pop("vllm_env_json"))
+                row["benchmark_command"] = json.loads(row.pop("benchmark_command_json"))
         return result
+
+    def latest_source_commit(self) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT source_commit
+                FROM benchmark_runs
+                WHERE source_commit IS NOT NULL
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return str(row["source_commit"]) if row is not None else None
 
     def export_xlsx(self, output: Path) -> Path:
         rows = self.list_runs(full=True, limit=1_000_000)
-        headers = tuple(
-            "parameters" if name == "parameters_json" else name for name in FULL_COLUMNS
-        )
+        json_headers = {
+            "parameters_json": "parameters",
+            "vllm_command_json": "vllm_command",
+            "vllm_env_json": "vllm_env",
+            "benchmark_command_json": "benchmark_command",
+        }
+        headers = tuple(json_headers.get(name, name) for name in FULL_COLUMNS)
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "benchmark_runs"

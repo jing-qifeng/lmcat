@@ -3,11 +3,12 @@
 `lmcat`（LMCache-Ascend-Test）是在 Linux + Ascend NPU 环境中管理 vLLM
 服务、运行 LMCache benchmark 并保存测试结果的命令行工具。
 
-第一版支持：
+当前版本支持：
 
 - 从一份 YAML 配置启动、检查、查看日志、停止和重启 vLLM；
-- 使用 LMCache `multi_round_qa` 执行一次测试；
-- 确保 vLLM 可用后持续执行测试，以保持 NPU 利用率；
+- 在单一后台受管任务中执行 LMCache `multi_round_qa`；
+- 确保 vLLM 可用后执行不限时测试，以保持 NPU 利用率；
+- 每天更新 LMCache-Ascend，并按从旧到新的顺序测试新增提交；
 - 将原始 CSV、终端日志和归一化指标保存到本地；
 - 在终端中查看 SQLite 数据，或导出为 Excel。
 
@@ -54,9 +55,15 @@ export LMCAT_HOME=/workspace/.lmcat
 ├── lmcat.db
 ├── artifacts/
 ├── logs/
-│   └── vllm.log
+│   ├── vllm.log
+│   ├── bench-worker.log
+│   └── serve.log
 └── run/
-    └── vllm.json
+    ├── vllm.json
+    ├── bench.json
+    ├── vllm.lock
+    ├── bench.lock
+    └── daily-test.lock
 ```
 
 `lmcat.db` 和部分文件只会在首次使用相关功能后出现。
@@ -125,6 +132,30 @@ benchmark 参数或 `--output`，输出路径由 `lmcat` 为每次运行单独�
 若 `source_repository` 指向 Git 仓库，`lmcat` 会在每次测试开始时读取其 HEAD
 提交号并和结果一起保存。
 
+### 每日服务
+
+```yaml
+serve:
+  schedule: "02:00"
+  source_branch: main
+  uninstall_command:
+    - pip
+    - uninstall
+    - -y
+    - lmcache-ascend
+  install_command:
+    - pip
+    - install
+    - -v
+    - --no-build-isolation
+    - -e
+    - .
+```
+
+`schedule` 使用机器本地时区的 `HH:MM`，未配置时默认为 `02:00`。构建前
+`lmcat` 会安全删除 `source_repository/build`，然后在仓库目录中依次执行卸载和
+安装命令。命令必须是 YAML 列表，不通过 shell 执行。
+
 ## 命令
 
 所有层级都提供帮助：
@@ -133,7 +164,7 @@ benchmark 参数或 `--output`，输出路径由 `lmcat` 为每次运行单独�
 lmcat --help
 lmcat vllm --help
 lmcat vllm start --help
-lmcat bench run --help
+lmcat bench --help
 lmcat res --help
 ```
 
@@ -180,28 +211,67 @@ lmcat vllm logs -f
 
 ### 运行 benchmark
 
-执行一次正式测试：
+启动一次有限时长的后台正式测试，命令成功触发后立即返回：
 
 ```bash
+lmcat bench
 lmcat bench run
 lmcat bench run multi-round-qa
 ```
 
-确保 vLLM 已启动，然后重复执行配置中的 benchmark，直至按 Ctrl-C：
+`bench run` 是兼容别名。任意时刻最多只有一个受管 benchmark。停止当前任务：
+
+```bash
+lmcat bench stop
+```
+
+`stop` 是幂等的，并会停止整个受管进程组。
+
+触发 vLLM 启动，并在后台等待服务 ready 后运行不限时 benchmark：
 
 ```bash
 lmcat vllm busy
 ```
 
-只运行一次，常用于验证配置：
+该命令立即返回。无限测试只用于保持 NPU 忙碌，不写入正式结果数据库；通过
+`lmcat bench stop` 停止它。
 
-```bash
-lmcat vllm busy --once
+每次正式测试生成独立的 CSV 和终端日志。`lmcat` 从官方 CSV 的逐请求数据计算
+请求数、实际 QPS、输入/输出 token 吞吐、单请求平均生成吞吐、平均 TTFT，以及
+平均 TPOT。TTFT 使用秒，TPOT 使用毫秒/token：
+
+```text
+mean(generation_time / max(generation_tokens - 1, 1)) × 1000
 ```
 
-每轮生成独立的 CSV 和终端日志。`lmcat` 从官方 CSV 的逐请求数据计算请求数、
-实际 QPS、输入/输出 token 吞吐、单请求平均生成吞吐和平均 TTFT；它不解析彩色
-终端摘要。
+结果还保存 LMCache-Ascend commit、LMCache 版本、压测触发时间、实际 vLLM 参数、
+vLLM 环境变量、benchmark 类型和实际参数列表。`lmcat` 不解析彩色终端摘要。
+
+### 运行每日服务
+
+长期运行内部调度器：
+
+```bash
+lmcat serve
+```
+
+立即执行一个周期，适合首次验证：
+
+```bash
+lmcat serve --once
+```
+
+每日周期开始时，服务停止当前 benchmark 和 vLLM；更新
+`benchmark.source_repository` 后，根据数据库中的最后一次提交，只测试新增提交。
+第一次运行没有历史记录时只测试当前 HEAD。多个提交按旧到新依次测试，每个提交
+预算两小时，benchmark 使用构建和 vLLM 启动后的剩余时间，并预留五分钟收集数据。
+
+同一时间只允许一个每日周期。前一天的周期尚未结束时，下一次调度不会打断它。周期
+结束时，仓库恢复到 `serve.source_branch` 的最新提交，重新构建、触发 vLLM，并
+启动不限时 busy benchmark。每日周期持锁期间拒绝用户启动新的 `bench` 或 `busy`。
+
+`lmcat serve` 是前台长期进程，可交给已有的 systemd、supervisord 或容器进程管理
+机制托管；它不修改系统 crontab。
 
 ### 查看和导出结果
 
@@ -215,13 +285,11 @@ lmcat res xlsx -o /workspace/logs/results.xlsx
 
 SQLite 数据库位于当前配置文件同目录下的 `lmcat.db`。Excel 默认导出到当前目录。
 
-## 第一版暂不包含
+## 暂不包含
 
 - NPU 驱动、设备挂载和硬件健康检查；
-- `lmcat serve` 定时服务；
-- LMCache-Ascend 仓库拉取、逐提交构建和两小时调度；
 - vLLM 日志轮转；
 - `vllm bench` runner；
 - 多 profile 管理和多机结果汇总。
 
-这些能力将在目标 Ascend 环境验证第一版后继续设计。
+这些能力将在目标 Ascend 环境验证当前版本后继续设计。

@@ -20,6 +20,10 @@ def sample_run() -> RunStart:
         parameters={"num_users": 100, "qps": 0.5},
         config_path="/home/test/.lmcat/config.yaml",
         source_commit="abc123",
+        lmcache_version="0.4.4",
+        vllm_command=["vllm", "serve", "model"],
+        vllm_env={"HCCL_BUFFSIZE": "1024"},
+        benchmark_command=["python3", "multi-round-qa.py", "--qps", "0.5"],
     )
 
 
@@ -32,6 +36,7 @@ def sample_metrics() -> BenchmarkMetrics:
         output_tokens_per_second=500.0,
         average_generation_throughput=25.0,
         average_ttft=0.12,
+        average_tpot_ms=105.5,
     )
 
 
@@ -53,6 +58,11 @@ def test_insert_and_list_round_trip(
     assert row["parameters"] == {"num_users": 100, "qps": 0.5}
     assert row["total_requests"] == 20
     assert row["average_ttft"] == pytest.approx(0.12)
+    assert row["average_tpot_ms"] == pytest.approx(105.5)
+    assert row["lmcache_version"] == "0.4.4"
+    assert row["vllm_command"] == ["vllm", "serve", "model"]
+    assert row["vllm_env"] == {"HCCL_BUFFSIZE": "1024"}
+    assert row["benchmark_command"][-2:] == ["--qps", "0.5"]
 
 
 def test_failure_preserves_error_and_artifact_paths(
@@ -101,3 +111,21 @@ def test_export_xlsx_contains_headers_and_data(
     assert sheet["A1"].value == "id"
     assert sheet["A2"].value == 1
     assert sheet.max_row == 2
+
+
+def test_latest_source_commit_returns_newest_attempt(
+    repository: ResultRepository, sample_run: RunStart
+):
+    repository.start_run(sample_run, csv_path="/tmp/a.csv", log_path="/tmp/a.log")
+    repository.start_run(
+        RunStart(
+            **{
+                **sample_run.__dict__,
+                "source_commit": "def456",
+            }
+        ),
+        csv_path="/tmp/b.csv",
+        log_path="/tmp/b.log",
+    )
+
+    assert repository.latest_source_commit() == "def456"

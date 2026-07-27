@@ -116,6 +116,7 @@ def test_csv_is_normalized(runner: MultiRoundQARunner, tmp_path: Path):
     assert metrics.output_tokens_per_second == pytest.approx(12.5)
     assert metrics.average_generation_throughput == pytest.approx(10)
     assert metrics.average_ttft == pytest.approx(0.15)
+    assert metrics.average_tpot_ms == pytest.approx(((2 / 19) + (3 / 29)) / 2 * 1000)
 
 
 def test_run_records_failure_and_log(
@@ -143,6 +144,46 @@ def test_run_records_failure_and_log(
     assert row["status"] == "failed"
     assert "code 7" in row["error"]
     assert "benchmark exploded" in Path(row["log_path"]).read_text(encoding="utf-8")
+    assert row["vllm_command"] == ["vllm"]
+    assert row["vllm_env"] == {}
+    assert row["benchmark_command"][0] == sys.executable
+    assert row["benchmark_command"][1] == str(failing)
+
+
+def test_run_records_lmcache_version(
+    runner: MultiRoundQARunner,
+    benchmark_config: BenchmarkConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    successful = tmp_path / "success.py"
+    successful.write_text(
+        (
+            "import csv,sys\n"
+            "p=sys.argv[sys.argv.index('--output')+1]\n"
+            "w=csv.DictWriter(open(p,'w'),fieldnames=['prompt_tokens',"
+            "'generation_tokens','ttft','generation_time','launch_time',"
+            "'finish_time']);w.writeheader();w.writerow(dict(prompt_tokens=1,"
+            "generation_tokens=2,ttft=.1,generation_time=.2,launch_time=0,"
+            "finish_time=1))\n"
+        ),
+        encoding="utf-8",
+    )
+    runner.config = replace(
+        runner.config,
+        benchmark=replace(
+            benchmark_config,
+            command=(sys.executable, str(successful)),
+            time=None,
+            extra_args=(),
+        ),
+    )
+    monkeypatch.setattr("lmcat.benchmark.package_version", lambda _name: "0.4.4")
+
+    runner.run()
+
+    row = runner.repository.list_runs(full=True)[0]
+    assert row["lmcache_version"] == "0.4.4"
 
 
 def test_registry_rejects_unknown_benchmark(

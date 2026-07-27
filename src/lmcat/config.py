@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import time as wall_time
 from math import isfinite
 from pathlib import Path
 from typing import Any
@@ -70,6 +71,22 @@ benchmark:
   log_interval: 30
   extra_args: []
   source_repository: /workspace/lmcaches-daily/LMCache-Ascend
+
+serve:
+  schedule: "02:00"
+  source_branch: main
+  uninstall_command:
+    - pip
+    - uninstall
+    - -y
+    - lmcache-ascend
+  install_command:
+    - pip
+    - install
+    - -v
+    - --no-build-isolation
+    - -e
+    - .
 """
 
 
@@ -105,11 +122,32 @@ class BenchmarkConfig:
 
 
 @dataclass(frozen=True)
+class ServeConfig:
+    schedule: str = "02:00"
+    source_branch: str = "main"
+    uninstall_command: tuple[str, ...] = (
+        "pip",
+        "uninstall",
+        "-y",
+        "lmcache-ascend",
+    )
+    install_command: tuple[str, ...] = (
+        "pip",
+        "install",
+        "-v",
+        "--no-build-isolation",
+        "-e",
+        ".",
+    )
+
+
+@dataclass(frozen=True)
 class Config:
     path: Path
     home: Path
     vllm: VLLMConfig
     benchmark: BenchmarkConfig
+    serve: ServeConfig = field(default_factory=ServeConfig)
 
 
 def initialize_home(home: Path | None = None) -> Path:
@@ -200,6 +238,18 @@ def _http_url(value: Any, name: str) -> str:
     return text
 
 
+def _schedule(value: Any) -> str:
+    text = str(value)
+    try:
+        hour_text, minute_text = text.split(":", 1)
+        parsed = wall_time(hour=int(hour_text), minute=int(minute_text))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("serve.schedule must use 24-hour HH:MM format") from exc
+    if text != parsed.strftime("%H:%M"):
+        raise ConfigError("serve.schedule must use 24-hour HH:MM format")
+    return text
+
+
 def load_config(path: Path | None = None) -> Config:
     """Load and validate a single lmcat YAML configuration."""
     config_path = (path or get_home() / "config.yaml").expanduser().resolve()
@@ -214,6 +264,7 @@ def load_config(path: Path | None = None) -> Config:
     root = _mapping(raw, "configuration")
     vllm_raw = _mapping(_required(root, "vllm", "configuration"), "vllm")
     benchmark_raw = _mapping(_required(root, "benchmark", "configuration"), "benchmark")
+    serve_raw = _mapping(root.get("serve", {}), "serve")
 
     vllm = VLLMConfig(
         command=_command(_required(vllm_raw, "command", "vllm"), "vllm.command"),
@@ -278,9 +329,35 @@ def load_config(path: Path | None = None) -> Config:
             else None
         ),
     )
+    serve = ServeConfig(
+        schedule=_schedule(serve_raw.get("schedule", "02:00")),
+        source_branch=str(serve_raw.get("source_branch", "main")),
+        uninstall_command=_command(
+            serve_raw.get(
+                "uninstall_command",
+                ["pip", "uninstall", "-y", "lmcache-ascend"],
+            ),
+            "serve.uninstall_command",
+        ),
+        install_command=_command(
+            serve_raw.get(
+                "install_command",
+                [
+                    "pip",
+                    "install",
+                    "-v",
+                    "--no-build-isolation",
+                    "-e",
+                    ".",
+                ],
+            ),
+            "serve.install_command",
+        ),
+    )
     return Config(
         path=config_path,
         home=config_path.parent,
         vllm=vllm,
         benchmark=benchmark,
+        serve=serve,
     )

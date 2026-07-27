@@ -12,6 +12,8 @@ import time
 import uuid
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 from pathlib import Path
 from statistics import fmean
 from typing import Protocol
@@ -41,8 +43,36 @@ class BenchmarkError(RuntimeError):
     """A benchmark could not run or produce usable results."""
 
 
+def detect_lmcache_version(config: Config) -> str | None:
+    """Read LMCache from lmcat's environment or the benchmark interpreter."""
+    try:
+        return package_version("lmcache")
+    except PackageNotFoundError:
+        pass
+    interpreter = config.benchmark.command[0]
+    script = "import importlib.metadata;print(importlib.metadata.version('lmcache'))"
+    try:
+        result = subprocess.run(
+            [interpreter, "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return None
+    value = result.stdout.strip()
+    return value or None
+
+
 class BenchmarkRunner(Protocol):
-    def run(self, *, source_commit: str | None = None) -> BenchmarkMetrics: ...
+    def run(
+        self,
+        *,
+        source_commit: str | None = None,
+        record: bool = True,
+        managed_session: bool = False,
+    ) -> BenchmarkMetrics: ...
 
 
 class _TerminationSignal(Exception):
@@ -245,6 +275,12 @@ class MultiRoundQARunner:
                 )
             ),
             average_ttft=fmean(ttfts),
+            average_tpot_ms=fmean(
+                seconds / max(tokens - 1, 1) * 1000
+                for tokens, seconds in zip(
+                    generation_tokens, generation_times, strict=True
+                )
+            ),
         )
 
     def _artifact_paths(self) -> tuple[Path, Path]:
@@ -255,8 +291,16 @@ class MultiRoundQARunner:
         stem = f"multi-round-qa-{timestamp}-{suffix}"
         return directory / f"{stem}.csv", directory / f"{stem}.log"
 
-    def run(self, *, source_commit: str | None = None) -> BenchmarkMetrics:
+    def run(
+        self,
+        *,
+        source_commit: str | None = None,
+        record: bool = True,
+        managed_session: bool = False,
+    ) -> BenchmarkMetrics:
         csv_path, log_path = self._artifact_paths()
+        benchmark_command = self.build_command(csv_path)
+        lmcache_version = detect_lmcache_version(self.config)
         start = RunStart(
             benchmark=self.kind,
             model=self.config.benchmark.model,
@@ -264,9 +308,17 @@ class MultiRoundQARunner:
             parameters=self.parameters(),
             config_path=str(self.config.path),
             source_commit=source_commit or self.source_commit(),
+            lmcache_version=lmcache_version,
+            vllm_command=list(self.config.vllm.command),
+            vllm_env=dict(self.config.vllm.env),
+            benchmark_command=benchmark_command,
         )
-        run_id = self.repository.start_run(
-            start, csv_path=str(csv_path), log_path=str(log_path)
+        run_id = (
+            self.repository.start_run(
+                start, csv_path=str(csv_path), log_path=str(log_path)
+            )
+            if record
+            else None
         )
         process: subprocess.Popen[str] | None = None
         try:
@@ -275,13 +327,13 @@ class MultiRoundQARunner:
                 log_path.open("w", encoding="utf-8") as log,
             ):
                 process = subprocess.Popen(
-                    self.build_command(csv_path),
+                    benchmark_command,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
                     bufsize=1,
-                    start_new_session=True,
+                    start_new_session=not managed_session,
                 )
                 assert process.stdout is not None
                 for line in process.stdout:
@@ -294,30 +346,36 @@ class MultiRoundQARunner:
                     f"benchmark exited with code {return_code}; inspect {log_path}"
                 )
             metrics = self.summarize(csv_path)
-            self.repository.finish_run(run_id, metrics)
+            if run_id is not None:
+                self.repository.finish_run(run_id, metrics)
             return metrics
         except KeyboardInterrupt:
-            if process is not None and process.poll() is None:
+            if process is not None and process.poll() is None and not managed_session:
                 terminate_process_group(process)
             message = f"benchmark interrupted; inspect {log_path}"
-            self.repository.fail_run(run_id, message)
+            if run_id is not None:
+                self.repository.fail_run(run_id, message)
             raise
         except _TerminationSignal as exc:
-            if process is not None and process.poll() is None:
+            if process is not None and process.poll() is None and not managed_session:
                 terminate_process_group(process)
             signal_name = signal.Signals(exc.signum).name
             message = f"benchmark interrupted by {signal_name}; inspect {log_path}"
-            self.repository.fail_run(run_id, message)
+            if run_id is not None:
+                self.repository.fail_run(run_id, message)
             raise BenchmarkError(message) from exc
         except (BenchmarkError, OSError) as exc:
             message = str(exc)
-            self.repository.fail_run(run_id, message)
+            if run_id is not None:
+                self.repository.fail_run(run_id, message)
             if isinstance(exc, BenchmarkError):
                 raise
             raise BenchmarkError(f"failed to start benchmark: {exc}") from exc
         finally:
-            if process is not None and process_group_belongs_to_session(
-                process.pid, process.pid
+            if (
+                process is not None
+                and not managed_session
+                and process_group_belongs_to_session(process.pid, process.pid)
             ):
                 terminate_process_group(process)
 
@@ -334,3 +392,4 @@ def print_metrics(metrics: BenchmarkMetrics) -> None:
     print(f"Input tokens/s: {metrics.input_tokens_per_second:.4f}", file=sys.stdout)
     print(f"Output tokens/s: {metrics.output_tokens_per_second:.4f}", file=sys.stdout)
     print(f"Average TTFT: {metrics.average_ttft:.4f}s", file=sys.stdout)
+    print(f"Average TPOT: {metrics.average_tpot_ms:.4f}ms/token", file=sys.stdout)

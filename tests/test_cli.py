@@ -22,6 +22,7 @@ def test_root_help_lists_command_groups():
     assert "bench" in result.stdout
     assert "res" in result.stdout
     assert "init" in result.stdout
+    assert "serve" in result.stdout
 
 
 def test_each_command_group_has_detailed_help():
@@ -29,6 +30,7 @@ def test_each_command_group_has_detailed_help():
         ["vllm", "--help"],
         ["vllm", "start", "--help"],
         ["bench", "run", "--help"],
+        ["bench", "stop", "--help"],
         ["res", "--help"],
     ):
         result = runner.invoke(app, arguments)
@@ -173,3 +175,119 @@ def test_vllm_start_help_exposes_wait_instead_of_no_wait():
     assert result.exit_code == 0
     assert "--wait" in result.stdout
     assert "--no-wait" not in result.stdout
+
+
+def test_bench_starts_one_managed_background_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeBenchManager:
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, mode):
+            calls.append((command, mode))
+            return SimpleNamespace(pid=2468)
+
+    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBenchManager)
+    monkeypatch.setattr(
+        cli, "benchmark_worker_command", lambda *_args, **_kwargs: ["worker"]
+    )
+
+    result = runner.invoke(app, ["bench"])
+
+    assert result.exit_code == 0
+    assert calls == [(["worker"], "finite")]
+    assert "PID: 2468" in result.stdout
+    assert "lmcat bench stop" in result.stdout
+
+
+def test_bench_stop_is_exposed_and_idempotent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeBenchManager:
+        def __init__(self, _home):
+            pass
+
+        def stop(self):
+            calls.append("stop")
+
+    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBenchManager)
+
+    result = runner.invoke(app, ["bench", "stop"])
+
+    assert result.exit_code == 0
+    assert calls == ["stop"]
+    assert "stopped" in result.stdout
+
+
+def test_serve_once_runs_one_daily_cycle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeService:
+        def __init__(self, _config):
+            pass
+
+        def run_cycle(self):
+            calls.append("once")
+
+        def run_forever(self):
+            calls.append("forever")
+
+    monkeypatch.setattr(cli, "DailyService", FakeService)
+
+    result = runner.invoke(app, ["serve", "--once"])
+
+    assert result.exit_code == 0
+    assert calls == ["once"]
+
+
+def test_vllm_busy_triggers_vllm_and_unlimited_benchmark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeVLLM:
+        def __init__(self, _home):
+            pass
+
+        def status(self, _config):
+            return SimpleNamespace(endpoint_ready=False, process_alive=False)
+
+        def start(self, _config, *, wait):
+            calls.append(("vllm", wait))
+
+    class FakeBench:
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, mode):
+            calls.append(("bench", command, mode))
+            return SimpleNamespace(pid=1357)
+
+    monkeypatch.setattr(cli, "VLLMProcessManager", FakeVLLM)
+    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBench)
+    monkeypatch.setattr(
+        cli, "benchmark_worker_command", lambda *_args, **_kwargs: ["busy-worker"]
+    )
+
+    result = runner.invoke(app, ["vllm", "busy"])
+
+    assert result.exit_code == 0
+    assert calls == [
+        ("vllm", False),
+        ("bench", ["busy-worker"], "busy"),
+    ]

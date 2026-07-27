@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -12,11 +12,14 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from lmcat.bench_process import BenchmarkProcessError, BenchmarkProcessManager
 from lmcat.benchmark import BenchmarkError, create_runner, print_metrics
 from lmcat.config import Config, ConfigError, initialize_home, load_config
 from lmcat.paths import get_home
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
+from lmcat.service import DailyService, ServiceError
+from lmcat.worker import benchmark_worker_command
 
 app = typer.Typer(
     name="lmcat",
@@ -25,7 +28,11 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 vllm_app = typer.Typer(help="Manage the configured background vLLM service.")
-bench_app = typer.Typer(help="Run a configured benchmark and persist its results.")
+bench_app = typer.Typer(
+    help="Run one managed background benchmark.",
+    invoke_without_command=True,
+    no_args_is_help=False,
+)
 res_app = typer.Typer(
     help="List or export benchmark results.", invoke_without_command=True
 )
@@ -86,6 +93,36 @@ def init_command() -> None:
         _fail(str(exc))
     typer.echo(f"Created {path}")
     typer.echo("Edit the vLLM and benchmark settings before running lmcat.")
+
+
+@app.command("serve")
+def serve_command(
+    ctx: typer.Context,
+    once: Annotated[
+        bool,
+        typer.Option(
+            "--once",
+            help="Run one daily cycle immediately instead of scheduling.",
+        ),
+    ] = False,
+) -> None:
+    """Run the daily LMCache-Ascend test scheduler."""
+    config = _config(ctx)
+    try:
+        service = DailyService(config)
+        if once:
+            service.run_cycle()
+            typer.echo("Daily test cycle finished.")
+        else:
+            typer.echo(
+                f"lmcat serve is running; next cycles use {config.serve.schedule} "
+                "local time."
+            )
+            service.run_forever()
+    except (BenchmarkProcessError, ProcessError, ServiceError) as exc:
+        _fail(str(exc), code=1)
+    except KeyboardInterrupt:
+        typer.echo("\nlmcat serve stopped.")
 
 
 @vllm_app.command("start")
@@ -239,12 +276,35 @@ def vllm_restart(
 
 
 def _run_benchmark(config: Config) -> None:
+    """Run synchronously inside an internal worker or daily service."""
     repository = _repository(config)
     try:
         metrics = create_runner(config, repository).run()
     except BenchmarkError as exc:
         _fail(str(exc), code=1)
     print_metrics(metrics)
+
+
+def _start_managed_benchmark(
+    config: Config, *, mode: str, benchmark: str | None = None
+) -> None:
+    manager = BenchmarkProcessManager(config.home)
+    command = benchmark_worker_command(config.path, mode=mode, benchmark=benchmark)
+    try:
+        state = manager.start(command, mode=mode)
+    except BenchmarkProcessError as exc:
+        _fail(str(exc), code=1)
+    typer.echo("Benchmark launch triggered successfully.")
+    typer.echo(f"PID: {state.pid}")
+    typer.echo("Stop it with:")
+    typer.echo("  lmcat bench stop")
+
+
+@bench_app.callback()
+def bench_default(ctx: typer.Context) -> None:
+    """Start one configured benchmark in the background."""
+    if ctx.invoked_subcommand is None:
+        _start_managed_benchmark(_config(ctx), mode="finite")
 
 
 @bench_app.command("run")
@@ -257,45 +317,36 @@ def bench_run(
         ),
     ] = None,
 ) -> None:
-    """Run one benchmark in the foreground and store artifacts plus metrics."""
+    """Compatibility alias for starting one background benchmark."""
     config = _config(ctx)
-    if benchmark is not None:
-        config = replace(config, benchmark=replace(config.benchmark, kind=benchmark))
-    _run_benchmark(config)
+    _start_managed_benchmark(config, mode="finite", benchmark=benchmark)
+
+
+@bench_app.command("stop")
+def bench_stop(ctx: typer.Context) -> None:
+    """Stop the single managed benchmark task, if present."""
+    config = _config(ctx)
+    try:
+        BenchmarkProcessManager(config.home).stop()
+    except BenchmarkProcessError as exc:
+        _fail(str(exc), code=1)
+    typer.echo("Benchmark stopped")
 
 
 @vllm_app.command("busy")
 def vllm_busy(
     ctx: typer.Context,
-    once: Annotated[
-        bool,
-        typer.Option(
-            "--once",
-            help="Run one benchmark instead of repeating until Ctrl-C.",
-        ),
-    ] = False,
 ) -> None:
-    """Ensure vLLM is ready, then repeatedly benchmark to keep the NPU busy."""
+    """Trigger vLLM plus an unlimited background benchmark and return."""
     config = _config(ctx)
     manager = VLLMProcessManager(config.home)
     try:
         status = manager.status(config.vllm)
-        if not status.endpoint_ready:
-            if status.process_alive:
-                manager.wait_until_ready(
-                    config.vllm, timeout=config.vllm.startup_timeout
-                )
-            else:
-                manager.start(config.vllm, wait=True)
-        typer.echo("vLLM is ready; starting busy workload (Ctrl-C to stop).")
-        while True:
-            _run_benchmark(config)
-            if once:
-                return
+        if not status.endpoint_ready and not status.process_alive:
+            manager.start(config.vllm, wait=False)
     except ProcessError as exc:
         _fail(str(exc), code=1)
-    except KeyboardInterrupt:
-        typer.echo("\nBusy workload stopped.")
+    _start_managed_benchmark(config, mode="busy")
 
 
 def _print_results(config: Config, *, full: bool, limit: int) -> None:

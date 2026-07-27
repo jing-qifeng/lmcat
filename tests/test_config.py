@@ -28,6 +28,22 @@ def test_init_and_load_default_config(tmp_path: Path):
     assert config.vllm.command[:2] == ("vllm", "serve")
     assert config.benchmark.kind == "multi-round-qa"
     assert config.benchmark.time == 3600
+    assert config.serve.schedule == "02:00"
+    assert config.serve.source_branch == "main"
+    assert config.serve.uninstall_command == (
+        "pip",
+        "uninstall",
+        "-y",
+        "lmcache-ascend",
+    )
+    assert config.serve.install_command == (
+        "pip",
+        "install",
+        "-v",
+        "--no-build-isolation",
+        "-e",
+        ".",
+    )
     assert (tmp_path / "logs").is_dir()
     assert (tmp_path / "run").is_dir()
     assert (tmp_path / "artifacts").is_dir()
@@ -118,3 +134,16 @@ def test_default_config_identifies_source_repository(tmp_path: Path):
     assert config.benchmark.source_repository == Path(
         "/workspace/lmcaches-daily/LMCache-Ascend"
     )
+
+
+def test_invalid_serve_schedule_is_rejected(tmp_path: Path):
+    path = initialize_home(tmp_path)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            'schedule: "02:00"', 'schedule: "25:00"'
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="serve.schedule"):
+        load_config(path)
