@@ -51,7 +51,17 @@ class GitRepository:
     def head(self) -> str:
         return self._run("rev-parse", "HEAD")
 
+    def ensure_submodule_recurse(self) -> None:
+        """Ensure checkout and pull recurse into this repository's submodules."""
+        self._run("config", "--local", "submodule.recurse", "true")
+        value = self._run("config", "--local", "--get", "--bool", "submodule.recurse")
+        if value != "true":
+            raise ServiceError(
+                f"could not enable submodule.recurse in repository: {self.path}"
+            )
+
     def update(self) -> str:
+        self.ensure_submodule_recurse()
         self._run("checkout", self.branch)
         self._run("pull", "--ff-only")
         self._run("submodule", "update", "--init", "--recursive")

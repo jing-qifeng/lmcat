@@ -61,6 +61,53 @@ def test_checkout_is_restored_to_configured_branch(tmp_path: Path):
     assert git(repository_path, "branch", "--show-current") == "main"
 
 
+def test_ensure_submodule_recurse_sets_repository_local_config(tmp_path: Path):
+    repository_path = tmp_path / "LMCache-Ascend"
+    repository_path.mkdir()
+    git(repository_path, "init", "-q", "-b", "main")
+    repository = GitRepository(repository_path, branch="main")
+
+    repository.ensure_submodule_recurse()
+
+    assert (
+        git(
+            repository_path,
+            "config",
+            "--local",
+            "--get",
+            "--bool",
+            "submodule.recurse",
+        )
+        == "true"
+    )
+
+
+def test_update_ensures_submodule_recurse_before_git_operations(
+    tmp_path: Path, monkeypatch
+):
+    repository_path = tmp_path / "LMCache-Ascend"
+    repository_path.mkdir()
+    git(repository_path, "init", "-q", "-b", "main")
+    repository = GitRepository(repository_path, branch="main")
+    calls: list[object] = []
+    monkeypatch.setattr(
+        repository,
+        "ensure_submodule_recurse",
+        lambda: calls.append("ensure"),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        repository,
+        "_run",
+        lambda *arguments: calls.append(arguments) or "head",
+    )
+
+    repository.update()
+
+    assert calls[0] == "ensure"
+    assert calls[1] == ("checkout", "main")
+
+
 def test_next_schedule_uses_today_or_tomorrow():
     before = datetime(2026, 7, 27, 1, 30)
     after = datetime(2026, 7, 27, 2, 30)
