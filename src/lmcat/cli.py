@@ -91,24 +91,47 @@ def init_command() -> None:
 @vllm_app.command("start")
 def vllm_start(
     ctx: typer.Context,
-    no_wait: Annotated[
+    wait: Annotated[
         bool,
         typer.Option(
-            "--no-wait",
-            help="Return immediately instead of waiting for the HTTP endpoint.",
+            "--wait",
+            help="Wait for the configured HTTP endpoint to become ready.",
         ),
     ] = False,
 ) -> None:
-    """Start vLLM in the background and wait until its endpoint is ready."""
+    """Trigger vLLM in the background and return after recording its process."""
     config = _config(ctx)
     manager = VLLMProcessManager(config.home)
     try:
-        state = manager.start(config.vllm, wait=not no_wait)
+        state = manager.start(config.vllm, wait=wait)
     except ProcessError as exc:
         _fail(str(exc), code=1)
-    typer.echo(f"Started vLLM with PID {state.pid}")
-    if not no_wait:
+    _print_vllm_launch(
+        action="launch",
+        state=state,
+        config=config,
+        log_path=manager.log_path,
+        wait=wait,
+    )
+
+
+def _print_vllm_launch(
+    *,
+    action: str,
+    state,
+    config: Config,
+    log_path: Path,
+    wait: bool,
+) -> None:
+    typer.echo(f"vLLM {action} triggered successfully.")
+    typer.echo(f"PID: {state.pid}")
+    typer.echo(f"State: {'ready' if wait else 'starting'}")
+    typer.echo(f"Log: {log_path}")
+    if wait:
         typer.echo(f"Ready: {config.vllm.health_url}")
+    typer.echo("\nCheck progress:")
+    typer.echo("  lmcat vllm status")
+    typer.echo("  lmcat vllm logs -f")
 
 
 @vllm_app.command("status")
@@ -188,16 +211,31 @@ def vllm_stop(
 
 
 @vllm_app.command("restart")
-def vllm_restart(ctx: typer.Context) -> None:
-    """Gracefully stop the owned vLLM process, then start and await readiness."""
+def vllm_restart(
+    ctx: typer.Context,
+    wait: Annotated[
+        bool,
+        typer.Option(
+            "--wait",
+            help="Wait for the configured HTTP endpoint to become ready.",
+        ),
+    ] = False,
+) -> None:
+    """Gracefully stop vLLM, trigger a replacement, and return."""
     config = _config(ctx)
     manager = VLLMProcessManager(config.home)
     try:
         manager.stop(timeout=config.vllm.stop_timeout)
-        state = manager.start(config.vllm, wait=True)
+        state = manager.start(config.vllm, wait=wait)
     except ProcessError as exc:
         _fail(str(exc), code=1)
-    typer.echo(f"Restarted vLLM with PID {state.pid}")
+    _print_vllm_launch(
+        action="restart",
+        state=state,
+        config=config,
+        log_path=manager.log_path,
+        wait=wait,
+    )
 
 
 def _run_benchmark(config: Config) -> None:

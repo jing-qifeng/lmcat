@@ -141,16 +141,27 @@ lmcat res --help
 
 ```bash
 lmcat vllm start
+lmcat vllm start --wait
 lmcat vllm status
 lmcat vllm logs
 lmcat vllm logs -n 500
 lmcat vllm logs -f
 lmcat vllm stop
 lmcat vllm restart
+lmcat vllm restart --wait
 ```
 
-`start` 默认等待 `health_url` 成功，最多等待 `startup_timeout` 秒。调试时可用
-`lmcat vllm start --no-wait` 立即返回。
+`start` 成功创建并记录后台进程后立即返回。该成功结果只表示启动动作已经触发，
+不表示模型服务已经 ready。回显会提示使用以下命令观察状态：
+
+```bash
+lmcat vllm status
+lmcat vllm logs -f
+```
+
+需要显式等待 `health_url` ready 时使用 `lmcat vllm start --wait`，最多等待
+`startup_timeout` 秒。`restart` 使用相同约定：默认在触发新进程后返回，
+`restart --wait` 才等待新服务 ready。
 
 状态含义：
 
