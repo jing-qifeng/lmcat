@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,6 +13,7 @@ from lmcat.benchmark import BenchmarkError, create_runner
 from lmcat.config import ConfigError, load_config
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
+from lmcat.serve_process import ServeProcessManager
 
 
 def benchmark_worker_command(
@@ -34,6 +37,20 @@ def benchmark_worker_command(
         command.extend(["--benchmark", benchmark])
     if duration is not None:
         command.extend(["--duration", str(duration)])
+    return command
+
+
+def serve_worker_command(config_path: Path, *, once: bool) -> list[str]:
+    command = [
+        sys.executable,
+        "-m",
+        "lmcat.worker",
+        "serve",
+        "--config",
+        str(config_path),
+    ]
+    if once:
+        command.append("--once")
     return command
 
 
@@ -73,6 +90,43 @@ def run_benchmark_worker(
         return 1
 
 
+def run_serve_worker(config_path: Path, *, once: bool) -> int:
+    from lmcat.service import DailyService, ServiceError
+
+    shutdown = threading.Event()
+
+    def request_shutdown(_signum, _frame) -> None:
+        shutdown.set()
+
+    previous = signal.signal(signal.SIGTERM, request_shutdown)
+    manager = ServeProcessManager(config_path.expanduser().resolve().parent)
+    try:
+        config = load_config(config_path)
+        service = DailyService(config)
+        if once:
+            print("Starting one daily test cycle.", flush=True)
+            service.run_cycle()
+        else:
+            print(
+                f"Scheduler started for {config.serve.schedule} local time.",
+                flush=True,
+            )
+            service.run_forever(shutdown_event=shutdown)
+        return 0
+    except (
+        BenchmarkError,
+        ConfigError,
+        ProcessError,
+        ServiceError,
+        RuntimeError,
+    ) as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        manager.clear_current_process()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="worker", required=True)
@@ -81,15 +135,20 @@ def main() -> None:
     benchmark_parser.add_argument("--mode", choices=("finite", "busy"), required=True)
     benchmark_parser.add_argument("--benchmark")
     benchmark_parser.add_argument("--duration", type=int)
+    serve_parser = subparsers.add_parser("serve")
+    serve_parser.add_argument("--config", type=Path, required=True)
+    serve_parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
-    raise SystemExit(
-        run_benchmark_worker(
+    if args.worker == "benchmark":
+        code = run_benchmark_worker(
             args.config,
             mode=args.mode,
             benchmark=args.benchmark,
             duration=args.duration,
         )
-    )
+    else:
+        code = run_serve_worker(args.config, once=args.once)
+    raise SystemExit(code)
 
 
 if __name__ == "__main__":

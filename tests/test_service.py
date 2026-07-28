@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import subprocess
+import threading
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from lmcat.config import initialize_home, load_config
 from lmcat.results import ResultRepository
@@ -114,6 +116,19 @@ def test_next_schedule_uses_today_or_tomorrow():
 
     assert next_scheduled_time(before, "02:00") == datetime(2026, 7, 27, 2, 0)
     assert next_scheduled_time(after, "02:00") == datetime(2026, 7, 28, 2, 0)
+
+
+def test_scheduler_exits_without_starting_cycle_when_shutdown_requested():
+    service = DailyService.__new__(DailyService)
+    service.config = SimpleNamespace(serve=SimpleNamespace(schedule="02:00"))
+    calls: list[str] = []
+    service.run_cycle = lambda: calls.append("cycle")
+    shutdown = threading.Event()
+    shutdown.set()
+
+    service.run_forever(shutdown_event=shutdown)
+
+    assert calls == []
 
 
 def test_daily_cycle_stops_workload_tests_commits_and_restarts_busy(

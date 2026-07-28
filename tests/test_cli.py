@@ -228,29 +228,116 @@ def test_bench_stop_is_exposed_and_idempotent(
     assert "stopped" in result.stdout
 
 
-def test_serve_once_runs_one_daily_cycle(
+def test_serve_once_triggers_one_managed_cycle(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
     initialize_home(tmp_path)
     calls = []
 
-    class FakeService:
-        def __init__(self, _config):
+    class FakeManager:
+        log_path = tmp_path / "logs" / "serve.log"
+
+        def __init__(self, _home):
             pass
 
-        def run_cycle(self):
-            calls.append("once")
+        def start(self, command, *, schedule, mode):
+            calls.append((command, schedule, mode))
+            return SimpleNamespace(pid=9876)
 
-        def run_forever(self):
-            calls.append("forever")
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "serve_worker_command", lambda *_args, **_kwargs: ["serve-worker"]
+    )
 
-    monkeypatch.setattr(cli, "DailyService", FakeService)
-
-    result = runner.invoke(app, ["serve", "--once"])
+    result = runner.invoke(app, ["serve", "once"])
 
     assert result.exit_code == 0
-    assert calls == ["once"]
+    assert calls == [(["serve-worker"], "02:00", "once")]
+    assert "PID: 9876" in result.stdout
+    assert "lmcat serve status" in result.stdout
+
+
+def test_serve_start_triggers_scheduler_and_returns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeManager:
+        log_path = tmp_path / "logs" / "serve.log"
+
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, schedule, mode):
+            calls.append((command, schedule, mode))
+            return SimpleNamespace(pid=6789)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "serve_worker_command", lambda *_args, **_kwargs: ["serve-worker"]
+    )
+
+    result = runner.invoke(app, ["serve", "start"])
+
+    assert result.exit_code == 0
+    assert calls == [(["serve-worker"], "02:00", "scheduler")]
+    assert "launch triggered successfully" in result.stdout
+    assert "PID: 6789" in result.stdout
+
+
+def test_serve_status_reports_process_and_cycle_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def status(self):
+            return SimpleNamespace(
+                state="running",
+                pid=4321,
+                started_at="2026-07-28T00:00:00+00:00",
+                schedule="02:00",
+                mode="scheduler",
+                cycle_active=True,
+            )
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+
+    result = runner.invoke(app, ["serve", "status"])
+
+    assert result.exit_code == 0
+    assert "running" in result.stdout
+    assert "4321" in result.stdout
+    assert "active" in result.stdout
+
+
+def test_serve_stop_only_reports_shutdown_trigger(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def stop(self):
+            return SimpleNamespace(state="stopping", cycle_active=True)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+
+    result = runner.invoke(app, ["serve", "stop"])
+
+    assert result.exit_code == 0
+    assert "stop triggered successfully" in result.stdout
+    assert "current daily cycle will finish" in result.stdout
 
 
 def test_vllm_busy_triggers_vllm_and_unlimited_benchmark(

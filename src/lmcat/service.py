@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -109,12 +110,18 @@ def next_scheduled_time(now: datetime, schedule: str) -> datetime:
     return candidate if candidate > now else candidate + timedelta(days=1)
 
 
-def wait_until(when: datetime) -> None:
+def wait_until(
+    when: datetime, *, shutdown_event: threading.Event | None = None
+) -> bool:
     while True:
         remaining = (when - datetime.now()).total_seconds()
         if remaining <= 0:
-            return
-        time.sleep(min(remaining, 60))
+            return True
+        delay = min(remaining, 60)
+        if shutdown_event is None:
+            time.sleep(delay)
+        elif shutdown_event.wait(delay):
+            return False
 
 
 def _run_logged(command: tuple[str, ...], cwd: Path, log: Path) -> None:
@@ -259,10 +266,11 @@ class DailyService:
         if cycle_error is not None:
             raise ServiceError(f"daily cycle failed: {cycle_error}") from cycle_error
 
-    def run_forever(self) -> None:
-        while True:
+    def run_forever(self, *, shutdown_event: threading.Event | None = None) -> None:
+        while shutdown_event is None or not shutdown_event.is_set():
             scheduled = next_scheduled_time(datetime.now(), self.config.serve.schedule)
-            wait_until(scheduled)
+            if not wait_until(scheduled, shutdown_event=shutdown_event):
+                return
             try:
                 self.run_cycle()
             except (BenchmarkProcessError, ProcessError, ServiceError) as exc:

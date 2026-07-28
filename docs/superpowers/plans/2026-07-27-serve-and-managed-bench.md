@@ -4,7 +4,7 @@
 
 **Goal:** Add one managed background benchmark slot, make `vllm busy` compose vLLM startup with an unlimited benchmark, and add a daily LMCache-Ascend commit-testing service with the agreed result fields.
 
-**Architecture:** A `BenchmarkProcessManager` owns one detached worker process recorded under `run/bench.json`; both finite `bench` and unlimited `vllm busy` use that slot. A `DailyService` holds a separate non-blocking test lock, updates the configured repository, tests unseen commits oldest-first, and always restores/builds HEAD before launching busy. `lmcat serve` runs the scheduler in the foreground and `lmcat serve --once` runs one cycle immediately.
+**Architecture:** A `BenchmarkProcessManager` owns one detached worker process recorded under `run/bench.json`; both finite `bench` and unlimited `vllm busy` use that slot. A `DailyService` holds a separate non-blocking test lock, updates the configured repository, tests unseen commits oldest-first, and always restores/builds HEAD before launching busy. A `ServeProcessManager` owns the detached scheduler recorded under `run/serve.json`; `serve start/status/stop/logs/once` manage it without blocking the CLI.
 
 **Tech Stack:** Python 3.10, Typer, subprocess/process groups, file locks, SQLite, PyYAML, pytest.
 
@@ -78,7 +78,7 @@
 - [x] Run `uv run pytest tests/test_service.py -q` and confirm failures.
 - [x] Implement safe Git commands without `shell=True`, exact in-repository build cleanup, configurable install commands, and the `try/finally` restore/latest-busy behavior.
 - [x] Implement the daily scheduler using local time, default `02:00`, no catch-up, and no overlapping invocation.
-- [x] Add `lmcat serve` and `lmcat serve --once`.
+- [x] Add managed `lmcat serve start/status/stop/logs/once` commands.
 - [x] Run `uv run pytest tests/test_service.py tests/test_cli.py -q` and confirm they pass.
 
 ### Task 6: Documentation and completion checks

@@ -61,8 +61,10 @@ export LMCAT_HOME=/workspace/.lmcat
 └── run/
     ├── vllm.json
     ├── bench.json
+    ├── serve.json
     ├── vllm.lock
     ├── bench.lock
+    ├── serve.lock
     └── daily-test.lock
 ```
 
@@ -249,16 +251,25 @@ vLLM 环境变量、benchmark 类型和实际参数列表。`lmcat` 不解析彩
 
 ### 运行每日服务
 
-长期运行内部调度器：
+后台启动长期调度器，成功创建并记录进程后立即返回：
 
 ```bash
-lmcat serve
+lmcat serve start
 ```
 
-立即执行一个周期，适合首次验证：
+后台触发一个周期，适合首次验证，同样立即返回：
 
 ```bash
-lmcat serve --once
+lmcat serve once
+```
+
+查看状态、日志或触发停止：
+
+```bash
+lmcat serve status
+lmcat serve logs
+lmcat serve logs -f
+lmcat serve stop
 ```
 
 每日周期开始时，服务停止当前 benchmark 和 vLLM；更新
@@ -270,8 +281,12 @@ lmcat serve --once
 结束时，仓库恢复到 `serve.source_branch` 的最新提交，重新构建、触发 vLLM，并
 启动不限时 busy benchmark。每日周期持锁期间拒绝用户启动新的 `bench` 或 `busy`。
 
-`lmcat serve` 是前台长期进程，可交给已有的 systemd、supervisord 或容器进程管理
-机制托管；它不修改系统 crontab。
+`serve stop` 只表示成功发出优雅停止请求，也会立即返回。调度器空闲时直接退出；
+若每日周期正在运行，则完成本轮测试、恢复最新提交并启动 busy 后退出。可以通过
+`serve status` 观察 `running`、`stopping`、`stale` 或 `stopped` 状态。
+
+裸 `lmcat serve` 只显示子命令帮助。调度器由 lmcat 自己后台管理，不修改系统
+crontab。
 
 ### 查看和导出结果
 

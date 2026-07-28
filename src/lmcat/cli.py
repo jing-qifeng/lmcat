@@ -18,8 +18,8 @@ from lmcat.config import Config, ConfigError, initialize_home, load_config
 from lmcat.paths import get_home
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
-from lmcat.service import DailyService, ServiceError
-from lmcat.worker import benchmark_worker_command
+from lmcat.serve_process import ServeProcessError, ServeProcessManager
+from lmcat.worker import benchmark_worker_command, serve_worker_command
 
 app = typer.Typer(
     name="lmcat",
@@ -28,6 +28,7 @@ app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 vllm_app = typer.Typer(help="Manage the configured background vLLM service.")
+serve_app = typer.Typer(help="Manage the background daily test scheduler.")
 bench_app = typer.Typer(
     help="Run one managed background benchmark.",
     invoke_without_command=True,
@@ -37,6 +38,7 @@ res_app = typer.Typer(
     help="List or export benchmark results.", invoke_without_command=True
 )
 app.add_typer(vllm_app, name="vllm")
+app.add_typer(serve_app, name="serve")
 app.add_typer(bench_app, name="bench")
 app.add_typer(res_app, name="res")
 
@@ -95,34 +97,107 @@ def init_command() -> None:
     typer.echo("Edit the vLLM and benchmark settings before running lmcat.")
 
 
-@app.command("serve")
-def serve_command(
-    ctx: typer.Context,
-    once: Annotated[
-        bool,
-        typer.Option(
-            "--once",
-            help="Run one daily cycle immediately instead of scheduling.",
-        ),
-    ] = False,
-) -> None:
-    """Run the daily LMCache-Ascend test scheduler."""
+def _start_serve(ctx: typer.Context, *, once: bool) -> None:
+    config = _config(ctx)
+    manager = ServeProcessManager(config.home)
+    mode = "once" if once else "scheduler"
+    command = serve_worker_command(config.path, once=once)
+    try:
+        state = manager.start(command, schedule=config.serve.schedule, mode=mode)
+    except ServeProcessError as exc:
+        _fail(str(exc), code=1)
+    action = "one-cycle launch" if once else "launch"
+    typer.echo(f"lmcat serve {action} triggered successfully.")
+    typer.echo(f"PID: {state.pid}")
+    typer.echo(f"Mode: {mode}")
+    typer.echo(f"Schedule: {config.serve.schedule} local time")
+    typer.echo(f"Log: {manager.log_path}")
+    typer.echo("\nCheck progress:")
+    typer.echo("  lmcat serve status")
+    typer.echo("  lmcat serve logs -f")
+
+
+@serve_app.command("start")
+def serve_start(ctx: typer.Context) -> None:
+    """Trigger the daily scheduler in the background and return."""
+    _start_serve(ctx, once=False)
+
+
+@serve_app.command("once")
+def serve_once(ctx: typer.Context) -> None:
+    """Trigger one daily cycle in the background and return."""
+    _start_serve(ctx, once=True)
+
+
+@serve_app.command("status")
+def serve_status(ctx: typer.Context) -> None:
+    """Show scheduler process and daily-cycle state."""
     config = _config(ctx)
     try:
-        service = DailyService(config)
-        if once:
-            service.run_cycle()
-            typer.echo("Daily test cycle finished.")
-        else:
-            typer.echo(
-                f"lmcat serve is running; next cycles use {config.serve.schedule} "
-                "local time."
-            )
-            service.run_forever()
-    except (BenchmarkProcessError, ProcessError, ServiceError) as exc:
+        status = ServeProcessManager(config.home).status()
+    except ServeProcessError as exc:
         _fail(str(exc), code=1)
+    table = Table(title="lmcat serve status", show_header=False)
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    table.add_row("State", status.state)
+    table.add_row("PID", str(status.pid) if status.pid is not None else "-")
+    table.add_row("Mode", status.mode or "-")
+    table.add_row("Schedule", status.schedule or config.serve.schedule)
+    table.add_row("Started at", status.started_at or "-")
+    table.add_row("Daily cycle", "active" if status.cycle_active else "idle")
+    console.print(table)
+
+
+@serve_app.command("stop")
+def serve_stop(ctx: typer.Context) -> None:
+    """Trigger a graceful scheduler stop and return immediately."""
+    config = _config(ctx)
+    try:
+        status = ServeProcessManager(config.home).stop()
+    except ServeProcessError as exc:
+        _fail(str(exc), code=1)
+    if status.state == "stopped":
+        typer.echo("lmcat serve is already stopped.")
+        return
+    typer.echo("lmcat serve stop triggered successfully.")
+    if status.cycle_active:
+        typer.echo("The current daily cycle will finish before the scheduler exits.")
+    typer.echo("Check progress with: lmcat serve status")
+
+
+@serve_app.command("logs")
+def serve_logs(
+    ctx: typer.Context,
+    lines: Annotated[
+        int, typer.Option("--lines", "-n", min=1, help="Number of recent lines.")
+    ] = 100,
+    follow: Annotated[
+        bool, typer.Option("--follow", "-f", help="Keep printing appended log lines.")
+    ] = False,
+) -> None:
+    """Print scheduler and daily-cycle logs captured by lmcat."""
+    config = _config(ctx)
+    manager = ServeProcessManager(config.home)
+    try:
+        typer.echo(manager.read_logs(lines=lines), nl=False)
+    except ServeProcessError as exc:
+        _fail(str(exc), code=1)
+    if not follow:
+        return
+    try:
+        with manager.log_path.open(encoding="utf-8", errors="replace") as stream:
+            stream.seek(0, 2)
+            while True:
+                line = stream.readline()
+                if line:
+                    typer.echo(line, nl=False)
+                else:
+                    time.sleep(0.25)
+    except FileNotFoundError:
+        _fail(f"log file does not exist: {manager.log_path}", code=1)
     except KeyboardInterrupt:
-        typer.echo("\nlmcat serve stopped.")
+        return
 
 
 @vllm_app.command("start")
