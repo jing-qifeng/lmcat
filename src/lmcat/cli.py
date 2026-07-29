@@ -45,6 +45,11 @@ app.add_typer(res_app, name="res")
 # Keep the summary table useful even when output is captured without a real TTY.
 console = Console(width=160)
 
+RESULT_COLUMN_HEADINGS = {
+    "actual_qps": "actual_qps (req/s)",
+    "average_ttft": "average_ttft (s)",
+}
+
 
 @dataclass
 class CLIContext:
@@ -434,7 +439,7 @@ def _print_results(config: Config, *, full: bool, limit: int) -> None:
         return
     table = Table(title="Benchmark results")
     for heading in rows[0]:
-        table.add_column(heading)
+        table.add_column(RESULT_COLUMN_HEADINGS.get(heading, heading))
     for row in rows:
         table.add_row(
             *(str(value) if value is not None else "-" for value in row.values())

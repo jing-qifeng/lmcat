@@ -80,6 +80,8 @@ def test_res_lists_database_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert result.exit_code == 0
     assert "multi-round-qa" in result.stdout
     assert "Qwen3-32B" in result.stdout
+    assert "actual_qps (req/s)" in result.stdout
+    assert "average_ttft (s)" in result.stdout
 
 
 def test_logs_prints_requested_tail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
