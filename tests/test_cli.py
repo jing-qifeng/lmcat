@@ -348,6 +348,36 @@ def test_serve_status_reports_process_and_cycle_state(
     assert "active" in result.stdout
 
 
+def test_root_status_reports_scheduler_and_web_health(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def status(self):
+            return SimpleNamespace(
+                state="running",
+                pid=4321,
+                started_at="2026-07-28T00:00:00+00:00",
+                schedule="02:00",
+                mode="scheduler",
+                cycle_active=False,
+            )
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(cli, "web_is_healthy", lambda *_: True)
+
+    result = runner.invoke(app, ["status"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "Web health" in result.stdout
+    assert "healthy" in result.stdout
+
+
 def test_serve_stop_only_reports_shutdown_trigger(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):

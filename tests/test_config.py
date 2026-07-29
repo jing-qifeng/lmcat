@@ -30,6 +30,8 @@ def test_init_and_load_default_config(tmp_path: Path):
     assert config.benchmark.time == 3600
     assert config.serve.schedule == "02:00"
     assert config.serve.source_branch == "main"
+    assert config.serve.web_host == "0.0.0.0"
+    assert config.serve.web_port == 8999
     assert config.serve.uninstall_command == (
         "pip",
         "uninstall",
@@ -147,3 +149,39 @@ def test_invalid_serve_schedule_is_rejected(tmp_path: Path):
 
     with pytest.raises(ConfigError, match="serve.schedule"):
         load_config(path)
+
+
+@pytest.mark.parametrize("port", (0, 65536, "not-a-port"))
+def test_invalid_web_port_is_rejected(tmp_path: Path, port: object):
+    path = initialize_home(tmp_path)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace("web_port: 8999", f"web_port: {port}"),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="serve.web_port"):
+        load_config(path)
+
+
+def test_web_settings_default_when_missing_from_existing_config(tmp_path: Path):
+    path = initialize_home(tmp_path)
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        .replace("  web_host: 0.0.0.0\n", "")
+        .replace("  web_port: 8999\n", ""),
+        encoding="utf-8",
+    )
+
+    config = load_config(path)
+
+    assert config.serve.web_host == "0.0.0.0"
+    assert config.serve.web_port == 8999
+
+
+def test_init_writes_default_web_settings(tmp_path: Path):
+    path = initialize_home(tmp_path)
+
+    config_text = path.read_text(encoding="utf-8")
+
+    assert "  web_host: 0.0.0.0" in config_text
+    assert "  web_port: 8999" in config_text

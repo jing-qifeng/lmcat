@@ -19,6 +19,7 @@ from lmcat.paths import get_home
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
 from lmcat.serve_process import ServeProcessError, ServeProcessManager
+from lmcat.web import web_is_healthy
 from lmcat.worker import benchmark_worker_command, serve_worker_command
 
 app = typer.Typer(
@@ -116,6 +117,8 @@ def _start_serve(ctx: typer.Context, *, once: bool) -> None:
     typer.echo(f"PID: {state.pid}")
     typer.echo(f"Mode: {mode}")
     typer.echo(f"Schedule: {config.serve.schedule} local time")
+    if not once:
+        typer.echo(f"Web: http://{config.serve.web_host}:{config.serve.web_port}")
     typer.echo(f"Log: {manager.log_path}")
     typer.echo("\nCheck progress:")
     typer.echo("  lmcat serve status")
@@ -134,9 +137,7 @@ def serve_once(ctx: typer.Context) -> None:
     _start_serve(ctx, once=True)
 
 
-@serve_app.command("status")
-def serve_status(ctx: typer.Context) -> None:
-    """Show scheduler process and daily-cycle state."""
+def _print_serve_status(ctx: typer.Context) -> None:
     config = _config(ctx)
     try:
         status = ServeProcessManager(config.home).status()
@@ -151,7 +152,27 @@ def serve_status(ctx: typer.Context) -> None:
     table.add_row("Schedule", status.schedule or config.serve.schedule)
     table.add_row("Started at", status.started_at or "-")
     table.add_row("Daily cycle", "active" if status.cycle_active else "idle")
+    web_enabled = status.mode == "scheduler" and status.state != "stopped"
+    if web_enabled:
+        healthy = web_is_healthy(config.serve.web_host, config.serve.web_port)
+        health = "healthy" if healthy else "unhealthy"
+    else:
+        health = "not running"
+    table.add_row("Web bind", f"http://{config.serve.web_host}:{config.serve.web_port}")
+    table.add_row("Web health", health)
     console.print(table)
+
+
+@app.command("status")
+def status(ctx: typer.Context) -> None:
+    """Show daily scheduler and dashboard health."""
+    _print_serve_status(ctx)
+
+
+@serve_app.command("status")
+def serve_status(ctx: typer.Context) -> None:
+    """Show scheduler, daily-cycle, and dashboard state."""
+    _print_serve_status(ctx)
 
 
 @serve_app.command("stop")
@@ -167,7 +188,7 @@ def serve_stop(ctx: typer.Context) -> None:
         return
     typer.echo("lmcat serve stop triggered successfully.")
     if status.cycle_active:
-        typer.echo("The current daily cycle will finish before the scheduler exits.")
+        typer.echo("The current daily cycle will finish before the dashboard stops.")
     typer.echo("Check progress with: lmcat serve status")
 
 

@@ -100,6 +100,26 @@ def test_summary_listing_returns_selected_columns(
     }
 
 
+def test_summary_listing_filters_by_model(
+    repository: ResultRepository, sample_run: RunStart
+):
+    repository.start_run(sample_run, csv_path="/tmp/a.csv", log_path="/tmp/a.log")
+
+    assert repository.list_runs(full=False, model="other-model") == []
+    rows = repository.list_runs(full=False, model="Qwen3-32B")
+    assert rows[0]["model"] == "Qwen3-32B"
+
+
+def test_summary_listing_filters_by_commit_prefix(
+    repository: ResultRepository, sample_run: RunStart
+):
+    repository.start_run(sample_run, csv_path="/tmp/a.csv", log_path="/tmp/a.log")
+
+    rows = repository.list_runs(full=False, source_commit="abc")
+
+    assert rows[0]["source_commit"] == "abc123"
+
+
 def test_export_xlsx_contains_headers_and_data(
     repository: ResultRepository, sample_run: RunStart, tmp_path: Path
 ):

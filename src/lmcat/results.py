@@ -225,15 +225,44 @@ class ResultRepository:
             if cursor.rowcount != 1:
                 raise KeyError(f"unknown benchmark run: {run_id}")
 
-    def list_runs(self, *, full: bool, limit: int = 50) -> list[dict[str, Any]]:
+    def list_runs(
+        self,
+        *,
+        full: bool,
+        limit: int = 50,
+        benchmark: str | None = None,
+        model: str | None = None,
+        status: str | None = None,
+        source_commit: str | None = None,
+        started_after: str | None = None,
+        started_before: str | None = None,
+    ) -> list[dict[str, Any]]:
         if limit < 1:
             raise ValueError("limit must be at least 1")
         columns = FULL_COLUMNS if full else SUMMARY_COLUMNS
+        filters = {
+            "benchmark": benchmark,
+            "model": model,
+            "status": status,
+        }
+        clauses = [f"{column} = ?" for column, value in filters.items() if value]
+        values = [value for value in filters.values() if value]
+        if source_commit:
+            clauses.append("source_commit LIKE ?")
+            values.append(f"{source_commit}%")
+        if started_after:
+            clauses.append("started_at >= ?")
+            values.append(started_after)
+        if started_before:
+            clauses.append("started_at <= ?")
+            values.append(started_before)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         query = (
-            f"SELECT {', '.join(columns)} FROM benchmark_runs ORDER BY id DESC LIMIT ?"
+            f"SELECT {', '.join(columns)} FROM benchmark_runs{where} "
+            "ORDER BY id DESC LIMIT ?"
         )
         with self._connect() as connection:
-            rows = connection.execute(query, (limit,)).fetchall()
+            rows = connection.execute(query, (*values, limit)).fetchall()
         result = [dict(row) for row in rows]
         if full:
             for row in result:
@@ -242,6 +271,20 @@ class ResultRepository:
                 row["vllm_env"] = json.loads(row.pop("vllm_env_json"))
                 row["benchmark_command"] = json.loads(row.pop("benchmark_command_json"))
         return result
+
+    def filter_values(self) -> dict[str, list[str]]:
+        fields = ("benchmark", "model", "status", "source_commit")
+        with self._connect() as connection:
+            return {
+                field: [
+                    str(row[field])
+                    for row in connection.execute(
+                        f"SELECT DISTINCT {field} FROM benchmark_runs "
+                        f"WHERE {field} IS NOT NULL ORDER BY {field}"
+                    )
+                ]
+                for field in fields
+            }
 
     def latest_source_commit(self) -> str | None:
         with self._connect() as connection:

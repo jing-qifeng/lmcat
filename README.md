@@ -140,6 +140,8 @@ benchmark 参数或 `--output`，输出路径由 `lmcat` 为每次运行单独�
 serve:
   schedule: "02:00"
   source_branch: main
+  web_host: 0.0.0.0
+  web_port: 8999
   uninstall_command:
     - pip
     - uninstall
@@ -257,6 +259,11 @@ vLLM 环境变量、benchmark 类型和实际参数列表。`lmcat` 不解析彩
 lmcat serve start
 ```
 
+该命令同时启动结果 Web 仪表盘。默认监听 `0.0.0.0:8999`；从局域网的浏览器访问
+`http://<服务器 IP>:8999/`。`web_host` 和 `web_port` 可在 `serve` 配置中覆盖。仪表盘
+不提供登录认证，页面会展示测试模型、提交、命令相关的结果信息，因此只应暴露在受信任
+的内网，并通过防火墙限制不受信任的来源。
+
 后台触发一个周期，适合首次验证，同样立即返回：
 
 ```bash
@@ -266,6 +273,7 @@ lmcat serve once
 查看状态、日志或触发停止：
 
 ```bash
+lmcat status
 lmcat serve status
 lmcat serve logs
 lmcat serve logs -f
@@ -281,9 +289,10 @@ lmcat serve stop
 结束时，仓库恢复到 `serve.source_branch` 的最新提交，重新构建、触发 vLLM，并
 启动不限时 busy benchmark。每日周期持锁期间拒绝用户启动新的 `bench` 或 `busy`。
 
-`serve stop` 只表示成功发出优雅停止请求，也会立即返回。调度器空闲时直接退出；
-若每日周期正在运行，则完成本轮测试、恢复最新提交并启动 busy 后退出。可以通过
-`serve status` 观察 `running`、`stopping`、`stale` 或 `stopped` 状态。
+`serve stop` 只表示成功发出优雅停止请求，也会立即返回。调度器空闲时会与 Web
+仪表盘一起退出；若每日周期正在运行，二者会持续运行到本轮测试完成、恢复最新提交并
+启动 busy 后退出。`lmcat status` 与 `lmcat serve status` 都会显示调度器状态、每日
+周期状态、Web 绑定地址和 HTTP 健康状态。
 
 裸 `lmcat serve` 只显示子命令帮助。调度器由 lmcat 自己后台管理，不修改系统
 crontab。
@@ -301,6 +310,8 @@ lmcat res csv -o /workspace/logs/results.csv
 ```
 
 SQLite 数据库位于当前配置文件同目录下的 `lmcat.db`。Excel 和 CSV 默认导出到当前目录。
+Web 仪表盘提供按 benchmark、模型、状态、提交前缀和时间范围筛选的结果表格，以及按
+测试时间排列的 QPS（req/s）和 TTFT（s）跨提交概览图；页面每 15 秒自动刷新。
 
 ## 暂不包含
 

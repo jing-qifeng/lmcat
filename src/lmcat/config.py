@@ -75,6 +75,8 @@ benchmark:
 serve:
   schedule: "02:00"
   source_branch: main
+  web_host: 0.0.0.0
+  web_port: 8999
   uninstall_command:
     - pip
     - uninstall
@@ -125,6 +127,8 @@ class BenchmarkConfig:
 class ServeConfig:
     schedule: str = "02:00"
     source_branch: str = "main"
+    web_host: str = "0.0.0.0"
+    web_port: int = 8999
     uninstall_command: tuple[str, ...] = (
         "pip",
         "uninstall",
@@ -230,6 +234,23 @@ def _non_negative_int(value: Any, name: str) -> int:
     return converted
 
 
+def _port(value: Any, name: str) -> int:
+    try:
+        converted = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{name} must be an integer from 1 through 65535") from exc
+    if not 1 <= converted <= 65535:
+        raise ConfigError(f"{name} must be an integer from 1 through 65535")
+    return converted
+
+
+def _host(value: Any, name: str) -> str:
+    text = str(value).strip()
+    if not text or any(character.isspace() for character in text):
+        raise ConfigError(f"{name} must be a non-empty host name or address")
+    return text
+
+
 def _http_url(value: Any, name: str) -> str:
     text = str(value)
     parsed = urlparse(text)
@@ -332,6 +353,8 @@ def load_config(path: Path | None = None) -> Config:
     serve = ServeConfig(
         schedule=_schedule(serve_raw.get("schedule", "02:00")),
         source_branch=str(serve_raw.get("source_branch", "main")),
+        web_host=_host(serve_raw.get("web_host", "0.0.0.0"), "serve.web_host"),
+        web_port=_port(serve_raw.get("web_port", 8999), "serve.web_port"),
         uninstall_command=_command(
             serve_raw.get(
                 "uninstall_command",

@@ -14,6 +14,7 @@ from lmcat.config import ConfigError, load_config
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
 from lmcat.serve_process import ServeProcessManager
+from lmcat.web import WebServer, WebServerError
 
 
 def benchmark_worker_command(
@@ -94,6 +95,8 @@ def run_serve_worker(config_path: Path, *, once: bool) -> int:
     from lmcat.service import DailyService, ServiceError
 
     shutdown = threading.Event()
+    web: WebServer | None = None
+    exit_code = 0
 
     def request_shutdown(_signum, _frame) -> None:
         shutdown.set()
@@ -102,6 +105,13 @@ def run_serve_worker(config_path: Path, *, once: bool) -> int:
     manager = ServeProcessManager(config_path.expanduser().resolve().parent)
     try:
         config = load_config(config_path)
+        if not once:
+            web = WebServer(
+                config.home / "lmcat.db",
+                host=config.serve.web_host,
+                port=config.serve.web_port,
+            )
+            web.start()
         service = DailyService(config)
         if once:
             print("Starting one daily test cycle.", flush=True)
@@ -112,7 +122,6 @@ def run_serve_worker(config_path: Path, *, once: bool) -> int:
                 flush=True,
             )
             service.run_forever(shutdown_event=shutdown)
-        return 0
     except (
         BenchmarkError,
         ConfigError,
@@ -121,10 +130,17 @@ def run_serve_worker(config_path: Path, *, once: bool) -> int:
         RuntimeError,
     ) as exc:
         print(f"Error: {exc}", file=sys.stderr, flush=True)
-        return 1
+        exit_code = 1
     finally:
         signal.signal(signal.SIGTERM, previous)
+        if web is not None:
+            try:
+                web.stop()
+            except WebServerError as exc:
+                print(f"Error: {exc}", file=sys.stderr, flush=True)
+                exit_code = 1
         manager.clear_current_process()
+    return exit_code
 
 
 def main() -> None:
