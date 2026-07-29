@@ -487,6 +487,31 @@ def res_xlsx(
     typer.echo(f"Exported {path}")
 
 
+@res_app.command("csv")
+def res_csv(
+    ctx: typer.Context,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help="Destination; defaults to ./lmcat-results-TIMESTAMP.csv.",
+            dir_okay=False,
+        ),
+    ] = None,
+) -> None:
+    """Export all benchmark rows to a CSV file."""
+    config = _config(ctx)
+    if output is None:
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        output = Path.cwd() / f"lmcat-results-{timestamp}.csv"
+    try:
+        path = _repository(config).export_csv(output)
+    except (OSError, RuntimeError) as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Exported {path}")
+
+
 def main() -> None:
     app()
 

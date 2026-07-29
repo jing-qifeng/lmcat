@@ -296,9 +296,11 @@ lmcat res --full
 lmcat res --limit 10
 lmcat res xlsx
 lmcat res xlsx -o /workspace/logs/results.xlsx
+lmcat res csv
+lmcat res csv -o /workspace/logs/results.csv
 ```
 
-SQLite 数据库位于当前配置文件同目录下的 `lmcat.db`。Excel 默认导出到当前目录。
+SQLite 数据库位于当前配置文件同目录下的 `lmcat.db`。Excel 和 CSV 默认导出到当前目录。
 
 ## 暂不包含
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -82,6 +83,33 @@ def test_res_lists_database_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert "Qwen3-32B" in result.stdout
     assert "actual_qps (req/s)" in result.stdout
     assert "average_ttft (s)" in result.stdout
+
+
+def test_res_csv_exports_all_records(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    repository = ResultRepository(tmp_path / "lmcat.db")
+    repository.start_run(
+        RunStart(
+            benchmark="multi-round-qa",
+            model="Qwen3-32B",
+            base_url="http://127.0.0.1:8055/v1",
+            parameters={"qps": 0.5},
+            config_path=str(tmp_path / "config.yaml"),
+        ),
+        csv_path="/tmp/result.csv",
+        log_path="/tmp/result.log",
+    )
+    output = tmp_path / "results.csv"
+
+    result = runner.invoke(app, ["res", "csv", "-o", str(output)])
+
+    assert result.exit_code == 0, result.stdout
+    assert output.exists()
+    with output.open(newline="", encoding="utf-8") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    assert rows[0]["benchmark"] == "multi-round-qa"
+    assert rows[0]["parameters"] == '{"qps": 0.5}'
 
 
 def test_logs_prints_requested_tail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sqlite3
 from dataclasses import asdict, dataclass
@@ -51,6 +52,13 @@ SUMMARY_COLUMNS = (
     "actual_qps",
     "average_ttft",
 )
+
+EXPORT_JSON_HEADERS = {
+    "parameters_json": "parameters",
+    "vllm_command_json": "vllm_command",
+    "vllm_env_json": "vllm_env",
+    "benchmark_command_json": "benchmark_command",
+}
 
 
 @dataclass(frozen=True)
@@ -250,13 +258,7 @@ class ResultRepository:
 
     def export_xlsx(self, output: Path) -> Path:
         rows = self.list_runs(full=True, limit=1_000_000)
-        json_headers = {
-            "parameters_json": "parameters",
-            "vllm_command_json": "vllm_command",
-            "vllm_env_json": "vllm_env",
-            "benchmark_command_json": "benchmark_command",
-        }
-        headers = tuple(json_headers.get(name, name) for name in FULL_COLUMNS)
+        headers = tuple(EXPORT_JSON_HEADERS.get(name, name) for name in FULL_COLUMNS)
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "benchmark_runs"
@@ -274,4 +276,25 @@ class ResultRepository:
         output = output.expanduser().resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
         workbook.save(output)
+        return output
+
+    def export_csv(self, output: Path) -> Path:
+        rows = self.list_runs(full=True, limit=1_000_000)
+        headers = tuple(EXPORT_JSON_HEADERS.get(name, name) for name in FULL_COLUMNS)
+        output = output.expanduser().resolve()
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with output.open("w", newline="", encoding="utf-8") as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=headers)
+            writer.writeheader()
+            for row in reversed(rows):
+                writer.writerow(
+                    {
+                        header: (
+                            json.dumps(value, ensure_ascii=False, sort_keys=True)
+                            if isinstance(value, (dict, list))
+                            else value
+                        )
+                        for header, value in row.items()
+                    }
+                )
         return output
