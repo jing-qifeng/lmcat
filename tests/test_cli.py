@@ -288,6 +288,36 @@ def test_serve_once_triggers_one_managed_cycle(
     assert "lmcat serve status" in result.stdout
 
 
+def test_serve_now_triggers_immediate_cycle_then_scheduler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeManager:
+        log_path = tmp_path / "logs" / "serve.log"
+
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, schedule, mode):
+            calls.append((command, schedule, mode))
+            return SimpleNamespace(pid=8765)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "serve_worker_command", lambda *_args, **_kwargs: ["serve-worker", "--now"]
+    )
+
+    result = runner.invoke(app, ["serve", "now"])
+
+    assert result.exit_code == 0
+    assert calls == [(["serve-worker", "--now"], "02:00", "now")]
+    assert "PID: 8765" in result.stdout
+    assert "Web:" in result.stdout
+
+
 def test_serve_start_triggers_scheduler_and_returns(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):

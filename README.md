@@ -270,6 +270,15 @@ lmcat serve start
 lmcat serve once
 ```
 
+立即在后台触发一个周期，并在本轮结束后继续按每日计划调度：
+
+```bash
+lmcat serve now
+```
+
+`serve now` 与长期调度器一样会启动 Web 仪表盘。即使立即执行的首轮周期失败，
+调度器仍会继续运行，并等待下一次 `serve.schedule`。
+
 查看状态、日志或触发停止：
 
 ```bash

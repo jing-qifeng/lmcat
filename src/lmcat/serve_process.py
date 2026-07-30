@@ -139,7 +139,7 @@ class ServeProcessManager:
     def start(
         self, command: list[str], *, schedule: str, mode: str
     ) -> ServeProcessState:
-        if mode not in {"scheduler", "once"}:
+        if mode not in {"scheduler", "once", "now"}:
             raise ServeProcessError(f"unsupported serve mode: {mode}")
         with self.lifecycle_lock():
             existing = self.read_state()

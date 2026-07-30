@@ -45,6 +45,13 @@ def test_start_records_background_scheduler(manager: ServeProcessManager):
     assert status.mode == "scheduler"
 
 
+def test_start_records_now_mode(manager: ServeProcessManager):
+    state = manager.start(sleeping_command(), schedule="02:00", mode="now")
+
+    assert state.mode == "now"
+    assert manager.status().mode == "now"
+
+
 def test_start_rejects_second_scheduler(manager: ServeProcessManager):
     manager.start(sleeping_command(), schedule="02:00", mode="scheduler")
 

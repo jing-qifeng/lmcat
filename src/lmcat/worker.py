@@ -41,7 +41,9 @@ def benchmark_worker_command(
     return command
 
 
-def serve_worker_command(config_path: Path, *, once: bool) -> list[str]:
+def serve_worker_command(
+    config_path: Path, *, once: bool, now: bool = False
+) -> list[str]:
     command = [
         sys.executable,
         "-m",
@@ -52,6 +54,8 @@ def serve_worker_command(config_path: Path, *, once: bool) -> list[str]:
     ]
     if once:
         command.append("--once")
+    if now:
+        command.append("--now")
     return command
 
 
@@ -91,7 +95,7 @@ def run_benchmark_worker(
         return 1
 
 
-def run_serve_worker(config_path: Path, *, once: bool) -> int:
+def run_serve_worker(config_path: Path, *, once: bool, now: bool = False) -> int:
     from lmcat.service import DailyService, ServiceError
 
     shutdown = threading.Event()
@@ -117,6 +121,16 @@ def run_serve_worker(config_path: Path, *, once: bool) -> int:
             print("Starting one daily test cycle.", flush=True)
             service.run_cycle()
         else:
+            if now:
+                print("Starting one daily test cycle now.", flush=True)
+                try:
+                    service.run_cycle()
+                except ServiceError as exc:
+                    print(
+                        f"Error: immediate daily cycle failed: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
             print(
                 f"Scheduler started for {config.serve.schedule} local time.",
                 flush=True,
@@ -153,7 +167,9 @@ def main() -> None:
     benchmark_parser.add_argument("--duration", type=int)
     serve_parser = subparsers.add_parser("serve")
     serve_parser.add_argument("--config", type=Path, required=True)
-    serve_parser.add_argument("--once", action="store_true")
+    serve_mode = serve_parser.add_mutually_exclusive_group()
+    serve_mode.add_argument("--once", action="store_true")
+    serve_mode.add_argument("--now", action="store_true")
     args = parser.parse_args()
     if args.worker == "benchmark":
         code = run_benchmark_worker(
@@ -163,7 +179,7 @@ def main() -> None:
             duration=args.duration,
         )
     else:
-        code = run_serve_worker(args.config, once=args.once)
+        code = run_serve_worker(args.config, once=args.once, now=args.now)
     raise SystemExit(code)
 
 
