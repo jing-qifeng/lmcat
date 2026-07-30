@@ -51,6 +51,27 @@ def test_init_and_load_default_config(tmp_path: Path):
     assert (tmp_path / "artifacts").is_dir()
 
 
+def test_init_writes_default_lmcache_ascend_config(tmp_path: Path):
+    initialize_home(tmp_path)
+
+    lmcache_config = tmp_path / "lmcache-ascend_configs" / "lmca_config.yaml"
+
+    assert lmcache_config.read_text(encoding="utf-8") == (
+        "max_local_cpu_size: 100\n"
+        "enable_blending: False\n"
+        "local_cpu: true\n"
+        "chunk_size: 256\n"
+    )
+
+
+def test_default_vllm_environment_uses_initialized_lmcache_config(tmp_path: Path):
+    config = load_config(initialize_home(tmp_path))
+
+    assert config.vllm.env["LMCACHE_CONFIG_FILE"] == str(
+        tmp_path / "lmcache-ascend_configs" / "lmca_config.yaml"
+    )
+
+
 def test_initialize_refuses_to_overwrite_existing_config(tmp_path: Path):
     path = initialize_home(tmp_path)
 
@@ -128,6 +149,15 @@ def test_default_model_matches_served_model_name(tmp_path: Path):
     flag_index = config.vllm.command.index("--served-model-name")
 
     assert config.benchmark.model == config.vllm.command[flag_index + 1]
+
+
+def test_default_vllm_command_enables_lmcache_connector(tmp_path: Path):
+    config = load_config(initialize_home(tmp_path))
+    flag_index = config.vllm.command.index("--kv-transfer-config")
+
+    assert config.vllm.command[flag_index + 1] == (
+        '{"kv_connector":"LMCacheAscendConnector","kv_role":"kv_both"}'
+    )
 
 
 def test_default_config_identifies_source_repository(tmp_path: Path):

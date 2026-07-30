@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -14,6 +15,13 @@ from urllib.parse import urlparse
 import yaml
 
 from lmcat.paths import ensure_home, get_home
+
+DEFAULT_LMCACHE_CONFIG = """\
+max_local_cpu_size: 100
+enable_blending: False
+local_cpu: true
+chunk_size: 256
+"""
 
 DEFAULT_CONFIG = """\
 # lmcat manages this command as a background process. Do not add nohup or '&'.
@@ -39,6 +47,8 @@ vllm:
     - "32"
     - --gpu-memory-utilization
     - "0.88"
+    - --kv-transfer-config
+    - '{"kv_connector":"LMCacheAscendConnector","kv_role":"kv_both"}'
   env:
     HCCL_OP_EXPANSION_MODE: AIV
     OMP_PROC_BIND: "false"
@@ -50,6 +60,7 @@ vllm:
     PYTHONHASHSEED: "0"
     ASCEND_BUFFER_POOL: "2:4"
     ACL_OP_INIT_MODE: "1"
+    LMCACHE_CONFIG_FILE: __LMCACHE_CONFIG_FILE__
   health_url: http://127.0.0.1:8055/v1/models
   startup_timeout: 1800
   stop_timeout: 30
@@ -160,7 +171,15 @@ def initialize_home(home: Path | None = None) -> Path:
     path = root / "config.yaml"
     if path.exists():
         raise ConfigError(f"configuration already exists: {path}")
-    path.write_text(DEFAULT_CONFIG, encoding="utf-8")
+    lmcache_directory = root / "lmcache-ascend_configs"
+    lmcache_directory.mkdir(exist_ok=True)
+    lmcache_config_path = lmcache_directory / "lmca_config.yaml"
+    if not lmcache_config_path.exists():
+        lmcache_config_path.write_text(DEFAULT_LMCACHE_CONFIG, encoding="utf-8")
+    config_text = DEFAULT_CONFIG.replace(
+        "__LMCACHE_CONFIG_FILE__", json.dumps(str(lmcache_config_path.resolve()))
+    )
+    path.write_text(config_text, encoding="utf-8")
     return path
 
 
