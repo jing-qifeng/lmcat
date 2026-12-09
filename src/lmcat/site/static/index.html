@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lmcat</title>
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="site-nav">
+  <div class="brand">lmcat <span>0.2</span></div>
+  <nav class="tabs" aria-label="页面">
+    <button type="button" data-tab="results" aria-selected="true" aria-controls="results-view">测试结果</button>
+    <button type="button" data-tab="hbm" aria-selected="false" aria-controls="hbm-view">HBM监控台</button>
+  </nav>
+  <p id="nav-meta" class="nav-meta">连接中</p>
+</header>
+
+<iframe id="hbm-view" title="HBM 占用监控" src="/hbm/" hidden></iframe>
+
+<section id="results-view">
+  <div class="results-stage">
+  <div class="results-wrap">
+    <header class="results-head">
+      <div>
+        <h1>测试结果</h1>
+        <p>当前仍是 mock 数据。图和表用的是这些字段，要突出哪些指标，下一轮再定。</p>
+      </div>
+      <p id="results-updated" class="muted"></p>
+    </header>
+
+    <form id="filters" class="filters panel">
+      <label>测试<select name="benchmark"><option value="">全部</option></select></label>
+      <label>模型<select name="model"><option value="">全部</option></select></label>
+      <label>状态<select name="status"><option value="">全部</option></select></label>
+      <label>提交<input name="source_commit" placeholder="提交前缀" autocomplete="off"></label>
+      <button type="submit">筛选</button>
+    </form>
+
+    <div class="cards" id="cards"></div>
+
+    <div class="charts">
+      <article class="panel">
+        <h2>实际 QPS <span>req/s</span></h2>
+        <svg id="chart-qps" aria-label="实际 QPS"></svg>
+      </article>
+      <article class="panel">
+        <h2>平均 TTFT <span>s</span></h2>
+        <svg id="chart-ttft" aria-label="平均 TTFT"></svg>
+      </article>
+      <article class="panel">
+        <h2>平均 TPOT <span>ms/token</span></h2>
+        <svg id="chart-tpot" aria-label="平均 TPOT"></svg>
+      </article>
+      <article class="panel">
+        <h2>输出吞吐 <span>tok/s</span></h2>
+        <svg id="chart-output" aria-label="输出吞吐"></svg>
+      </article>
+    </div>
+
+    <div class="panel table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>开始</th>
+              <th>状态</th>
+              <th>测试</th>
+              <th>模型</th>
+              <th>提交</th>
+              <th>请求</th>
+              <th>QPS</th>
+              <th>输入 tok/s</th>
+              <th>输出 tok/s</th>
+              <th>生成吞吐</th>
+              <th>TTFT s</th>
+              <th>TPOT ms</th>
+            </tr>
+          </thead>
+          <tbody id="runs"></tbody>
+        </table>
+    </div>
+  </div>
+  </div>
+  <aside id="detail" class="detail" hidden>
+    <div class="detail-bar">
+      <h2>记录详情</h2>
+      <button type="button" id="detail-close">关闭</button>
+    </div>
+    <dl id="detail-body"></dl>
+  </aside>
+</section>
+<script src="/site.js"></script>
+</body>
+</html>

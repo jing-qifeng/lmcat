@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HBM 占用监控 · Ascend</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="page">
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="mark" aria-hidden="true">
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+        <span></span><span></span><span></span><span></span><span></span><span></span>
+      </div>
+      <div class="brand-text">
+        <h1>HBM 占用监控</h1>
+        <p id="subtitle">正在加载配置…</p>
+      </div>
+    </div>
+    <div class="topmeta">
+      <div class="legend" aria-label="HBM 占用色标">
+        <span class="legend-text">空闲</span>
+        <div class="legend-bar"></div>
+        <span class="legend-text">满载</span>
+      </div>
+      <div class="live"><i id="live-dot" class="dot off"></i><span id="live-text">连接中</span><span id="countdown" class="countdown"></span></div>
+      <div class="clock mono" id="clock">--:--:--</div>
+      <button id="refresh-btn" class="ghost-btn" title="立即刷新">刷新</button>
+    </div>
+  </header>
+
+  <nav class="machines" id="machines" aria-label="选择机器"></nav>
+
+  <div id="banner" class="banner hidden"></div>
+
+  <section class="stats" id="stats" aria-label="机器概览"></section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>当前快照</h2>
+        <p class="hint" id="snapshot-hint">颜色由冷到暖表示 HBM 占用率</p>
+      </div>
+      <div class="panel-right mono" id="snapshot-time"></div>
+    </div>
+    <div class="card-grid" id="card-grid"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>最近 <span id="hist-min">180</span> 分钟</h2>
+        <p class="hint">行 = 芯片，列 = 1 分钟，颜色 = 该分钟末次采样的 HBM 占用</p>
+      </div>
+      <div class="panel-right mono" id="hist-range"></div>
+    </div>
+    <div class="heat-wrap" id="heat-history"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>日分布</h2>
+        <p class="hint" id="daily-hint">每列 10 分钟平均，颜色 = HBM 占用</p>
+      </div>
+      <div class="panel-right date-pick">
+        <input type="date" id="date-input" aria-label="选择日期">
+        <button id="today-btn" class="ghost-btn">今天</button>
+      </div>
+    </div>
+    <div class="heat-wrap" id="heat-daily"></div>
+  </section>
+
+  <footer class="foot">
+    <span>数据源 DCMI · 每 <b id="foot-interval">60</b> 秒采集 · 保留 <b id="foot-retention">30</b> 天</span>
+    <span class="mono" id="foot-stamp"></span>
+  </footer>
+</div>
+
+<div id="tooltip" class="tooltip hidden" role="tooltip"></div>
+<script src="app.js"></script>
+</body>
+</html>

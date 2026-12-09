@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import csv
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from typer.testing import CliRunner
+
+import lmcat.cli as cli
+from lmcat.cli import app
+from lmcat.config import initialize_home
+from lmcat.results import ResultRepository, RunStart
+
+runner = CliRunner()
+
+
+def test_root_help_lists_command_groups():
+    result = runner.invoke(app, ["--help"])
+
+    assert result.exit_code == 0
+    assert "vllm" in result.stdout
+    assert "bench" in result.stdout
+    assert "res" in result.stdout
+    assert "init" in result.stdout
+    assert "serve" in result.stdout
+
+
+def test_each_command_group_has_detailed_help():
+    for arguments in (
+        ["vllm", "--help"],
+        ["vllm", "start", "--help"],
+        ["bench", "run", "--help"],
+        ["bench", "stop", "--help"],
+        ["res", "--help"],
+    ):
+        result = runner.invoke(app, arguments)
+        assert result.exit_code == 0, result.stdout
+        assert "Usage:" in result.stdout
+        assert "Options" in result.stdout
+
+
+def test_init_creates_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+
+    result = runner.invoke(app, ["init"])
+
+    assert result.exit_code == 0
+    assert (tmp_path / "config.yaml").exists()
+    assert str(tmp_path / "config.yaml") in result.stdout
+
+
+def test_configuration_error_is_concise(tmp_path: Path):
+    result = runner.invoke(
+        app, ["-c", str(tmp_path / "missing.yaml"), "vllm", "status"]
+    )
+
+    assert result.exit_code != 0
+    assert "configuration does not exist" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_res_lists_database_rows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    repository = ResultRepository(tmp_path / "lmcat.db")
+    repository.start_run(
+        RunStart(
+            benchmark="multi-round-qa",
+            model="Qwen3-32B",
+            base_url="http://127.0.0.1:8055/v1",
+            parameters={},
+            config_path=str(tmp_path / "config.yaml"),
+        ),
+        csv_path="/tmp/result.csv",
+        log_path="/tmp/result.log",
+    )
+
+    result = runner.invoke(app, ["res"])
+
+    assert result.exit_code == 0
+    assert "multi-round-qa" in result.stdout
+    assert "Qwen3-32B" in result.stdout
+    assert "actual_qps (req/s)" in result.stdout
+    assert "average_ttft (s)" in result.stdout
+
+
+def test_res_csv_exports_all_records(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    repository = ResultRepository(tmp_path / "lmcat.db")
+    repository.start_run(
+        RunStart(
+            benchmark="multi-round-qa",
+            model="Qwen3-32B",
+            base_url="http://127.0.0.1:8055/v1",
+            parameters={"qps": 0.5},
+            config_path=str(tmp_path / "config.yaml"),
+        ),
+        csv_path="/tmp/result.csv",
+        log_path="/tmp/result.log",
+    )
+    output = tmp_path / "results.csv"
+
+    result = runner.invoke(app, ["res", "csv", "-o", str(output)])
+
+    assert result.exit_code == 0, result.stdout
+    assert output.exists()
+    with output.open(newline="", encoding="utf-8") as csv_file:
+        rows = list(csv.DictReader(csv_file))
+    assert rows[0]["benchmark"] == "multi-round-qa"
+    assert rows[0]["parameters"] == '{"qps": 0.5}'
+
+
+def test_logs_prints_requested_tail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    log_path = tmp_path / "logs" / "vllm.log"
+    log_path.write_text("one\ntwo\nthree\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["vllm", "logs", "-n", "2"])
+
+    assert result.exit_code == 0
+    assert result.stdout == "two\nthree\n"
+
+
+@pytest.fixture
+def fake_vllm_manager(monkeypatch: pytest.MonkeyPatch):
+    calls: list[tuple[str, bool | None]] = []
+
+    class FakeManager:
+        def __init__(self, home: Path):
+            self.log_path = home / "logs" / "vllm.log"
+
+        def start(self, _config, *, wait: bool):
+            calls.append(("start", wait))
+            return SimpleNamespace(pid=12345)
+
+        def stop(self, *, timeout: float, force: bool = False):
+            calls.append(("stop", force))
+
+    monkeypatch.setattr(cli, "VLLMProcessManager", FakeManager)
+    return calls
+
+
+def test_vllm_start_returns_after_launch_and_prints_follow_up_commands(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_vllm_manager,
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    result = runner.invoke(app, ["vllm", "start"])
+
+    assert result.exit_code == 0
+    assert fake_vllm_manager == [("start", False)]
+    assert "launch triggered" in result.stdout
+    assert "PID: 12345" in result.stdout
+    assert "lmcat vllm status" in result.stdout
+    assert "lmcat vllm logs -f" in result.stdout
+    assert "Ready:" not in result.stdout
+
+
+def test_vllm_start_waits_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_vllm_manager,
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    result = runner.invoke(app, ["vllm", "start", "--wait"])
+
+    assert result.exit_code == 0
+    assert fake_vllm_manager == [("start", True)]
+    assert "Ready: http://127.0.0.1:8055/v1/models" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected_wait"),
+    [(["vllm", "restart"], False), (["vllm", "restart", "--wait"], True)],
+)
+def test_vllm_restart_uses_the_same_wait_contract(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fake_vllm_manager,
+    arguments: list[str],
+    expected_wait: bool,
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    result = runner.invoke(app, arguments)
+
+    assert result.exit_code == 0
+    assert fake_vllm_manager == [("stop", False), ("start", expected_wait)]
+    assert "lmcat vllm status" in result.stdout
+    assert "lmcat vllm logs -f" in result.stdout
+
+
+def test_vllm_start_help_exposes_wait_instead_of_no_wait():
+    result = runner.invoke(app, ["vllm", "start", "--help"])
+
+    assert result.exit_code == 0
+    assert "--wait" in result.stdout
+    assert "--no-wait" not in result.stdout
+
+
+def test_bench_starts_one_managed_background_task(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeBenchManager:
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, mode):
+            calls.append((command, mode))
+            return SimpleNamespace(pid=2468)
+
+    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBenchManager)
+    monkeypatch.setattr(
+        cli, "benchmark_worker_command", lambda *_args, **_kwargs: ["worker"]
+    )
+
+    result = runner.invoke(app, ["bench"])
+
+    assert result.exit_code == 0
+    assert calls == [(["worker"], "finite")]
+    assert "PID: 2468" in result.stdout
+    assert "lmcat bench stop" in result.stdout
+
+
+def test_bench_stop_is_exposed_and_idempotent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeBenchManager:
+        def __init__(self, _home):
+            pass
+
+        def stop(self):
+            calls.append("stop")
+
+    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBenchManager)
+
+    result = runner.invoke(app, ["bench", "stop"])
+
+    assert result.exit_code == 0
+    assert calls == ["stop"]
+    assert "stopped" in result.stdout
+
+
+def test_serve_once_triggers_one_managed_cycle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeManager:
+        log_path = tmp_path / "logs" / "serve.log"
+
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, schedule, mode):
+            calls.append((command, schedule, mode))
+            return SimpleNamespace(pid=9876)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "serve_worker_command", lambda *_args, **_kwargs: ["serve-worker"]
+    )
+
+    result = runner.invoke(app, ["serve", "once"])
+
+    assert result.exit_code == 0
+    assert calls == [(["serve-worker"], "02:00", "once")]
+    assert "PID: 9876" in result.stdout
+    assert "lmcat serve status" in result.stdout
+
+
+def test_serve_now_triggers_immediate_cycle_then_scheduler(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeManager:
+        log_path = tmp_path / "logs" / "serve.log"
+
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, schedule, mode):
+            calls.append((command, schedule, mode))
+            return SimpleNamespace(pid=8765)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "serve_worker_command", lambda *_args, **_kwargs: ["serve-worker", "--now"]
+    )
+
+    result = runner.invoke(app, ["serve", "now"])
+
+    assert result.exit_code == 0
+    assert calls == [(["serve-worker", "--now"], "02:00", "now")]
+    assert "PID: 8765" in result.stdout
+    assert "Web:" in result.stdout
+
+
+def test_serve_start_triggers_scheduler_and_returns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeManager:
+        log_path = tmp_path / "logs" / "serve.log"
+
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, schedule, mode):
+            calls.append((command, schedule, mode))
+            return SimpleNamespace(pid=6789)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "serve_worker_command", lambda *_args, **_kwargs: ["serve-worker"]
+    )
+
+    result = runner.invoke(app, ["serve", "start"])
+
+    assert result.exit_code == 0
+    assert calls == [(["serve-worker"], "02:00", "scheduler")]
+    assert "launch triggered successfully" in result.stdout
+    assert "PID: 6789" in result.stdout
+
+
+def test_serve_status_reports_process_and_cycle_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def status(self):
+            return SimpleNamespace(
+                state="running",
+                pid=4321,
+                started_at="2026-07-28T00:00:00+00:00",
+                schedule="02:00",
+                mode="scheduler",
+                cycle_active=True,
+            )
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+
+    result = runner.invoke(app, ["serve", "status"])
+
+    assert result.exit_code == 0
+    assert "running" in result.stdout
+    assert "4321" in result.stdout
+    assert "active" in result.stdout
+
+
+def test_root_status_reports_scheduler_and_web_health(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def status(self):
+            return SimpleNamespace(
+                state="running",
+                pid=4321,
+                started_at="2026-07-28T00:00:00+00:00",
+                schedule="02:00",
+                mode="scheduler",
+                cycle_active=False,
+            )
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+    monkeypatch.setattr(cli, "web_is_healthy", lambda *_: True)
+
+    result = runner.invoke(app, ["status"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "Web health" in result.stdout
+    assert "healthy" in result.stdout
+
+
+def test_serve_stop_only_reports_shutdown_trigger(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def stop(self):
+            return SimpleNamespace(state="stopping", cycle_active=True)
+
+    monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
+
+    result = runner.invoke(app, ["serve", "stop"])
+
+    assert result.exit_code == 0
+    assert "stop triggered successfully" in result.stdout
+    assert "current daily cycle will finish" in result.stdout
+
+
+def test_vllm_busy_triggers_vllm_and_unlimited_benchmark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeVLLM:
+        def __init__(self, _home):
+            pass
+
+        def status(self, _config):
+            return SimpleNamespace(endpoint_ready=False, process_alive=False)
+
+        def start(self, _config, *, wait):
+            calls.append(("vllm", wait))
+
+    class FakeBench:
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, mode):
+            calls.append(("bench", command, mode))
+            return SimpleNamespace(pid=1357)
+
+    monkeypatch.setattr(cli, "VLLMProcessManager", FakeVLLM)
+    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBench)
+    monkeypatch.setattr(
+        cli, "benchmark_worker_command", lambda *_args, **_kwargs: ["busy-worker"]
+    )
+
+    result = runner.invoke(app, ["vllm", "busy"])
+
+    assert result.exit_code == 0
+    assert calls == [
+        ("vllm", False),
+        ("bench", ["busy-worker"], "busy"),
+    ]

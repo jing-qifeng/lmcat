@@ -1,0 +1,9 @@
+data/
+logs/
+run/
+__pycache__/
+*.pyc
+config.yaml
+agent.json
+*.pid
+._*

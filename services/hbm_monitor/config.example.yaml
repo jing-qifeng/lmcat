@@ -1,0 +1,52 @@
+# HBM 占用监控配置
+#
+# 架构：hwb25 跑 Web 后端；每台目标机跑本地采集 agent，后端经内网直连轮询。
+# 改本文件后采集线程下一轮自动生效，不用重启后端。
+#
+# 新增机器：在 machines 里照抄一段，改 name / ip（内网地址）/ external_ip，
+# 然后执行：python3 deploy.py deploy --only <name>
+
+server:
+  bind: 127.0.0.1        # 只监听本机，外部通过 SSH 隧道访问
+  port: 18080
+
+collector:
+  interval_seconds: 60     # 采集间隔：每 1 分钟一次
+  history_minutes: 180     # “最近 N 分钟”热力图窗口
+  day_bucket_seconds: 600  # “日分布”每格聚合 10 分钟
+  retention_days: 30       # 采样保留天数
+  agent_timeout_seconds: 10
+  ssh_fallback: true       # agent 不可用时，自动退回 SSH 直采
+  ssh_timeout_seconds: 25
+  ssh_connect_timeout: 8
+
+agent:
+  port: 18081              # agent 监听端口（各机内网 IP 上）
+  bind: ""                 # 留空 = 绑定该机自己的内网 IP；可填 0.0.0.0
+  token: "CHANGE-ME-random-token"   # 后端与 agent 共享令牌
+  remote_dir: /mnt/sdb/jqf/hbm-agent
+
+# 机器列表：
+#   ip            内网地址（后端/部署工具用这个访问）
+#   external_ip   公网地址（仅用于展示与 SSH 隧道说明）
+#   local: true   表示后端就跑在这台，直接本地读 DCMI，不需要 agent
+#   agent_group   可选；systemd 启动 agent 时需要额外加入的组（如 HwHiAiUser）
+machines:
+  - name: hwb8
+    ip: 192.168.0.110
+    external_ip: 115.120.47.8
+    user: jqf
+  - name: hwb12
+    ip: 192.168.0.50
+    external_ip: 115.120.117.12
+    user: jqf
+  - name: hwb25
+    ip: 192.168.0.122
+    external_ip: 115.120.90.25
+    user: jqf
+    local: true
+  - name: hwb137
+    ip: 192.168.0.223
+    external_ip: 115.120.85.137
+    user: jqf
+    agent_group: HwHiAiUser
