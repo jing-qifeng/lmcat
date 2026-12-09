@@ -2,8 +2,9 @@
 """HBM 监控后端。
 
 数据链路：
-    目标机的 hbm-agent（本地 DCMI） ← SSH 端口转发 ← 本后端
-若 agent/隧道不可用，自动退回 SSH 直采（probe.py 经 stdin 在目标机执行）。
+    目标机的 hbm-agent（只监听 127.0.0.1） ← SSH ← 本后端
+后端不向目标机网卡发 HTTP。agent 不可用时，自动退回 SSH 直采
+（probe.py 经 stdin 在目标机执行）。
 
 - 数据落 SQLite（默认保留 30 天），提供 Web 看板与 JSON API；
 - 机器列表来自 config.yaml，采集线程每轮重新读取，增删改无需重启。
@@ -21,6 +22,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import sqlite3
 import subprocess
@@ -28,8 +30,6 @@ import sys
 import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,9 +80,6 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 """
 
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
 # ---------------------------------------------------------------- config
 
 def load_config(path):
@@ -124,7 +121,6 @@ def load_config(path):
             "local": bool(item.get("local", False)),
             "transport": transport,
             "agent_group": str(item.get("agent_group") or ""),
-            "agent_url": str(item.get("agent_url") or ""),
         })
     if not machines:
         raise ValueError("至少需要配置一台机器")
@@ -146,8 +142,6 @@ def load_config(path):
         },
         "agent": {
             "port": int(agt.get("port", 18081)),
-            "token": str(agt.get("token", "")),
-            "bind": str(agt.get("bind", "")),
             "remote_dir": str(agt.get("remote_dir", "/mnt/sdb/jqf/hbm-agent")),
         },
         "machines": machines,
@@ -209,7 +203,7 @@ def normalize_machine(payload, existing):
 
 
 def public_machine(machine):
-    """Fields the machine API may return. Never includes the agent token."""
+    """Fields the machine API may return."""
     return {
         "name": machine["name"],
         "ip": machine["ip"],
@@ -246,8 +240,6 @@ def machine_record(machine):
         record["transport"] = transport
     if machine.get("agent_group"):
         record["agent_group"] = machine["agent_group"]
-    if machine.get("agent_url"):
-        record["agent_url"] = machine["agent_url"]
     return record
 
 
@@ -255,7 +247,7 @@ def _yaml_machine_block(record):
     lines = []
     for key in (
         "name", "ip", "external_ip", "user", "port", "local", "transport",
-        "agent_group", "agent_url",
+        "agent_group",
     ):
         if key not in record:
             continue
@@ -283,7 +275,7 @@ def _yaml_with_machines(text, records):
 
 
 def _write_machines(path, records):
-    """Replace the machines list. Text before that key, including the token, stays."""
+    """Replace the machines list. Text before that key stays."""
     with open(path, encoding="utf-8") as fh:
         original = fh.read()
     if path.endswith(".json"):
@@ -313,8 +305,6 @@ def _kept_fields(machine):
     transport = machine.get("transport") or "auto"
     if transport != "auto":
         kept["transport"] = transport
-    if machine.get("agent_url"):
-        kept["agent_url"] = machine["agent_url"]
     return kept
 
 
@@ -335,7 +325,7 @@ def _atomic_write(path, text):
 
 
 def add_machine(path, payload):
-    """Append one machine. Existing machines and the token stay as they are."""
+    """Append one machine. Existing machines and the rest of the file stay as they are."""
     existing = load_config(path)["machines"]
     record = normalize_machine(payload, existing)
     loaded = _write_machines(path, [machine_record(item) for item in existing] + [record])
@@ -501,7 +491,7 @@ class Store:
 # ---------------------------------------------------------------- collector
 
 DEMO_PROFILES = [(58, 34), (16, 18), (74, 18), (30, 24), (44, 26), (8, 12)]
-METHOD_LABELS = {"local": "本地 DCMI", "agent": "Agent", "ssh": "SSH 直采", "demo": "演示数据"}
+METHOD_LABELS = {"local": "本地 DCMI", "agent": "Agent（SSH）", "ssh": "SSH 直采", "demo": "演示数据"}
 
 
 def demo_pct(idx, slot, ts):
@@ -534,6 +524,56 @@ def demo_chips(idx, ts):
             "proc_mem_mb": int(total * pct / 100.0 * 0.92),
         })
     return chips
+
+
+def ssh_argv(machine, cfg):
+    col = cfg["collector"]
+    return [
+        "ssh", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=%d" % col["ssh_connect_timeout"],
+        "-p", str(machine["port"]),
+        "%s@%s" % (machine["user"], machine["ip"]),
+    ]
+
+
+def ssh_agent_json(machine, cfg, flag="--dump"):
+    """经 SSH 让目标机上的 agent 把本机接口结果打到 stdout。
+
+    后端与 agent 之间只有这一条 SSH。不向目标机的网卡地址发 HTTP。
+    flag 为 --dump（完整快照）或 --health。
+    """
+    if flag not in ("--dump", "--health"):
+        raise ValueError("flag 只能是 --dump 或 --health")
+    remote_dir = cfg["agent"]["remote_dir"]
+    col = cfg["collector"]
+    remote = " ".join(shlex.quote(part) for part in (
+        "python3",
+        os.path.join(remote_dir, "agent.py"),
+        "--port", str(int(cfg["agent"]["port"])),
+        flag,
+        "--timeout", str(col["agent_timeout_seconds"]),
+    ))
+    cmd = ssh_argv(machine, cfg) + [remote]
+    timeout = col["agent_timeout_seconds"] + col["ssh_connect_timeout"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("SSH 超时（%ds）" % timeout)
+    payload = None
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError:
+            payload = None
+    if payload is None:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        detail = tail[-1][:200] if tail else ""
+        raise RuntimeError("远端 agent 未返回 JSON (rc=%s) %s" % (proc.returncode, detail))
+    return payload
 
 
 class Collector(threading.Thread):
@@ -628,15 +668,11 @@ class Collector(threading.Thread):
         if machine["transport"] == "ssh":
             return self._ssh_probe(machine, cfg)
 
-        agent_cfg = cfg["agent"]
-        timeout = cfg["collector"]["agent_timeout_seconds"]
-        url = machine.get("agent_url") or "http://%s:%d/collect" % (
-            machine["ip"], agent_cfg["port"])
         last_error = None
         for attempt in range(2):
             try:
                 t0 = time.perf_counter()
-                payload = self._http_collect(url, agent_cfg["token"], timeout)
+                payload = ssh_agent_json(machine, cfg, "--dump")
                 payload["method"] = "agent"
                 payload["elapsed_ms"] = int((time.perf_counter() - t0) * 1000)
                 return payload
@@ -654,28 +690,9 @@ class Collector(threading.Thread):
         return {"ok": False, "chips": [], "method": "agent",
                 "error": "agent 不可用：%s" % last_error, "elapsed_ms": None}
 
-    def _http_collect(self, url, token, timeout):
-        req = urllib.request.Request(
-            url,
-            headers={"X-Agent-Token": token or ""},
-        )
-        try:
-            with _OPENER.open(req, timeout=timeout) as resp:
-                body = resp.read()
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError("agent HTTP %d: %s" % (exc.code, exc.read()[:160].decode("utf-8", "replace")))
-        return json.loads(body.decode("utf-8"))
-
     def _ssh_probe(self, machine, cfg):
         col = cfg["collector"]
-        cmd = [
-            "ssh", "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "ConnectTimeout=%d" % col["ssh_connect_timeout"],
-            "-p", str(machine["port"]),
-            "%s@%s" % (machine["user"], machine["ip"]),
-            "python3", "-",
-        ]
+        cmd = ssh_argv(machine, cfg) + ["python3", "-"]
         t0 = time.perf_counter()
         try:
             proc = subprocess.run(

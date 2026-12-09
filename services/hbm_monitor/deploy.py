@@ -20,29 +20,15 @@ import shlex
 import subprocess
 import sys
 import time
-import urllib.request
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE_DIR)
 
-from server import ConfigStore, load_config  # noqa: E402
+from server import ConfigStore, load_config, ssh_agent_json  # noqa: E402
 
 SERVICE = "hbm-agent.service"
 UNIT_PATH = "$HOME/.config/systemd/user/" + SERVICE
-SELFTEST_PATTERN = "agent[.]py --config"
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def resolve_bind(machine, cfg):
-    """agent 监听地址：机器级 agent_bind > 全局 agent.bind > 该机内网 IP。"""
-    return machine.get("agent_bind") or cfg["agent"]["bind"] or machine["ip"]
-
-
-def health_url_host(machine, cfg):
-    host = resolve_bind(machine, cfg)
-    if host in ("0.0.0.0", "::"):
-        host = machine["ip"]
-    return host
+SELFTEST_PATTERN = "agent[.]py"
 
 
 def ssh_args(machine):
@@ -91,14 +77,14 @@ def write_base64(machine, remote_dir, remote_path, text, mode="600"):
     run(machine, cmd)
 
 
-def exec_command(remote_dir, python_bin, group):
-    base = "%s %s/agent.py --config %s/agent.json" % (python_bin, remote_dir, remote_dir)
+def exec_command(remote_dir, python_bin, port, group):
+    base = "%s %s/agent.py --port %d" % (python_bin, remote_dir, port)
     if group:
         return '/usr/bin/sg %s -c "%s"' % (group, base)
     return base
 
 
-def unit_text(remote_dir, python_bin, group):
+def unit_text(remote_dir, python_bin, port, group):
     return """[Unit]
 Description=HBM monitor agent
 After=network.target
@@ -115,11 +101,11 @@ StandardError=append:{dir}/logs/agent.log
 
 [Install]
 WantedBy=default.target
-""".format(dir=remote_dir, cmd=exec_command(remote_dir, python_bin, group))
+""".format(dir=remote_dir, cmd=exec_command(remote_dir, python_bin, port, group))
 
 
-def run_text(remote_dir, python_bin, group):
-    base = "%s agent.py --config agent.json" % python_bin
+def run_text(python_bin, port, group):
+    base = "%s agent.py --port %d" % (python_bin, port)
     if group:
         base = '/usr/bin/sg %s -c "%s"' % (group, base)
     return """#!/bin/sh
@@ -155,17 +141,13 @@ def deploy_machine(machine, cfg, dry_run=False):
            open(os.path.join(BASE_DIR, "probe.py"), encoding="utf-8").read())
     upload(machine, remote_dir, remote_dir + "/agent.py",
            open(os.path.join(BASE_DIR, "agent.py"), encoding="utf-8").read())
+    run(machine, "rm -f %s" % shlex.quote(remote_dir + "/agent.json"))
 
-    bind = resolve_bind(machine, cfg)
+    port = int(ag["port"])
     group = machine.get("agent_group") or ""
-    result["bind"] = bind
     result["group"] = group or "—"
-    agent_cfg = json.dumps({"port": ag["port"], "bind": bind, "token": ag["token"]},
-                           ensure_ascii=False)
-    write_base64(machine, remote_dir, remote_dir + "/agent.json", agent_cfg, mode="600")
-
     write_base64(machine, remote_dir, remote_dir + "/run.sh",
-                 run_text(remote_dir, python_bin, group), mode="755")
+                 run_text(python_bin, port, group), mode="755")
 
     # 停掉旧进程（systemd 或上一次 nohup 启动的）
     run(machine, "systemctl --user stop %s >/dev/null 2>&1 || true; "
@@ -174,7 +156,7 @@ def deploy_machine(machine, cfg, dry_run=False):
 
     if has_systemd:
         write_base64(machine, remote_dir,
-                     "/tmp/hbm-agent.service.tmp", unit_text(remote_dir, python_bin, group),
+                     "/tmp/hbm-agent.service.tmp", unit_text(remote_dir, python_bin, port, group),
                      mode="644")
         run(machine, "mkdir -p $(dirname %s) && cp /tmp/hbm-agent.service.tmp %s && "
                      "systemctl --user daemon-reload && "
@@ -190,28 +172,24 @@ def deploy_machine(machine, cfg, dry_run=False):
             shlex.quote(remote_dir))
         result["service"] = "nohup"
 
-    health = selftest(machine, remote_dir, python_bin)
+    health = selftest(machine, remote_dir, python_bin, port)
     if health is None:
         # systemd 启了但服务没起来时，退回 nohup 再试一次
         run(machine, "systemctl --user stop %s >/dev/null 2>&1 || true; "
                      "cd %s && (nohup ./run.sh >/dev/null 2>&1 & echo $! > run/agent.pid); "
                      "sleep 1" % (SERVICE, shlex.quote(remote_dir)))
         result["service"] = "nohup"
-        health = selftest(machine, remote_dir, python_bin)
+        health = selftest(machine, remote_dir, python_bin, port)
     result["health"] = health or "FAILED"
     result["direct"] = direct_health(machine, cfg)
     return result
 
 
 def direct_health(machine, cfg):
-    """从部署机（后端所在机）直接访问 agent，验证内网数据链路。"""
-    ag = cfg["agent"]
-    url = "http://%s:%d/health" % (health_url_host(machine, cfg), ag["port"])
-    req = urllib.request.Request(url, headers={"X-Agent-Token": ag["token"]})
+    """按后端的采集方式经 SSH 问一次本机 agent，确认这条链路通。"""
     try:
         start = time.time()
-        with _OPENER.open(req, timeout=6) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        payload = ssh_agent_json(machine, cfg, "--health")
         if payload.get("ok"):
             return "ok · %.0fms" % ((time.time() - start) * 1000)
     except Exception:  # noqa: BLE001
@@ -219,12 +197,12 @@ def direct_health(machine, cfg):
     return "不可达（后端将回退 SSH 直采）"
 
 
-def selftest(machine, remote_dir, python_bin, attempts=6, delay=0.6):
+def selftest(machine, remote_dir, python_bin, port, attempts=6, delay=0.6):
     """agent 刚拉起时 DCMI 初始化可能还没就绪，多试几次再判失败。"""
     for _ in range(attempts):
         try:
-            out = run(machine, "cd %s && %s agent.py --config agent.json --selftest" % (
-                shlex.quote(remote_dir), shlex.quote(python_bin)), timeout=30)
+            out = run(machine, "cd %s && %s agent.py --port %d --selftest" % (
+                shlex.quote(remote_dir), shlex.quote(python_bin), int(port)), timeout=30)
             payload = json.loads(out.splitlines()[-1])
             if payload.get("ok"):
                 return "ok · %s 卡 · 平均 %.1f%%" % (
@@ -256,9 +234,6 @@ def main():
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    if not cfg["agent"]["token"]:
-        print("警告：agent.token 为空，agent 将不做鉴权", file=sys.stderr)
-
     machines = targets(cfg, args.only, args.include_local)
     if not machines:
         print("没有匹配的机器（local: true 的机器默认跳过，可用 --include-local）")
@@ -272,12 +247,14 @@ def main():
                 row = deploy_machine(machine, cfg, dry_run=args.dry_run)
                 if args.action == "restart" and not args.dry_run:
                     row["health"] = selftest(machine, cfg["agent"]["remote_dir"],
-                                             row.get("python") or "/usr/bin/python3") or "FAILED"
+                                             row.get("python") or "/usr/bin/python3",
+                                             cfg["agent"]["port"]) or "FAILED"
             elif args.action == "status":
                 python_bin = run(machine, "command -v python3")
                 state = run(machine, "systemctl --user is-active %s 2>/dev/null || echo unknown" % SERVICE)
                 row = {"name": machine["name"], "ip": machine["ip"], "service": state,
-                       "health": selftest(machine, cfg["agent"]["remote_dir"], python_bin) or "DOWN",
+                       "health": selftest(machine, cfg["agent"]["remote_dir"], python_bin,
+                                          cfg["agent"]["port"]) or "DOWN",
                        "direct": direct_health(machine, cfg)}
             else:  # stop
                 run(machine, "systemctl --user stop %s >/dev/null 2>&1 || true; "
@@ -293,14 +270,14 @@ def main():
             failed += 1
         rows.append(row)
 
-    print("\n%-10s %-16s %-10s %-24s %s" % ("机器", "内网地址", "服务", "本机自检", "后端直连"))
+    print("\n%-10s %-16s %-10s %-24s %s" % ("机器", "内网地址", "服务", "本机自检", "SSH 链路"))
     print("-" * 96)
     for row in rows:
         print("%-10s %-16s %-10s %-24s %s" % (
             row["name"], row["ip"], row["service"], row["health"], row.get("direct", "—")))
 
     if args.action == "deploy" and not args.dry_run:
-        print("\n提示：后端会在下一个采集周期自动使用 agent（无需重启后端）。")
+        print("\n提示：后端下一轮经 SSH 访问本机 agent，无需重启后端。")
     return 0 if failed == 0 else 2
 
 

@@ -50,7 +50,7 @@ def test_demo_site_serves_hbm_and_results(tmp_path):
         assert 'id="add-machine"' not in hbm.text
 
 
-def test_add_machine_appends_config_without_touching_token(tmp_path):
+def test_add_machine_keeps_the_rest_of_the_config(tmp_path):
     source = repo_root() / "services" / "hbm_monitor" / "config.example.yaml"
     config = tmp_path / "config.yaml"
     original = source.read_text(encoding="utf-8")
@@ -121,7 +121,7 @@ def test_add_machine_appends_config_without_touching_token(tmp_path):
         assert missing.status_code == 404
     written = config.read_text(encoding="utf-8")
     assert written.split("machines:", 1)[0] == original.split("machines:", 1)[0]
-    assert "CHANGE-ME-random-token" in written
+    assert "remote_dir:" in written
     assert "agent_group: HwHiAiUser" in written
     assert "name: hwb99" not in written
     assert "192.168.0.110" in written

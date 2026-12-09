@@ -46,7 +46,7 @@ function todayStr() {
 }
 
 function methodLabel(m) {
-  return ({ local: '本地 DCMI', agent: 'Agent', ssh: 'SSH 直采', demo: '演示数据' }[m]) || '—';
+  return ({ local: '本地 DCMI', agent: 'Agent（SSH）', ssh: 'SSH 直采', demo: '演示数据' }[m]) || '—';
 }
 
 /* ---------------------------------------------------------------- render */

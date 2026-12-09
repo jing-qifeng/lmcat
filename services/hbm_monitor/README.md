@@ -18,22 +18,22 @@ ssh -N -L 18080:127.0.0.1:18080 jqf@115.120.90.25
 
 ```
 浏览器 ──SSH 隧道──> hwb25 后端 (127.0.0.1:18080, systemd: hbm-monitor)
-                       ├── 本地 DCMI                → hwb25 (192.168.0.122)
-                       ├── http://192.168.0.110:18081 → hwb8   agent
-                       ├── http://192.168.0.50:18081  → hwb12  agent
-                       └── http://192.168.0.223:18081 → hwb137 agent
+                       ├── 本地 DCMI                         → hwb25 (192.168.0.122)
+                       ├── ssh jqf@192.168.0.110 → 127.0.0.1:18081 → hwb8   agent
+                       ├── ssh jqf@192.168.0.50  → 127.0.0.1:18081 → hwb12  agent
+                       └── ssh jqf@192.168.0.223 → 127.0.0.1:18081 → hwb137 agent
 ```
 
-- 公网只开放 22 端口（安全组限制），所以 agent 走**内网** `192.168.0.0/24`；
-  后端与各机内网直连实测 3–4 ms。
-- agent 只绑定自己的内网 IP，并校验 `X-Agent-Token`。
-- 采集失败自动回退 SSH 直采（`probe.py` 经 stdin 在目标机执行），页面可看到“采集方式”。
+- 公网只开放 22 端口。后端到各机只走 SSH，不向目标机网卡发 HTTP。
+- agent 只绑定 `127.0.0.1`。后端 SSH 进去执行 `agent.py --port <端口> --dump`，
+  由目标机本机进程访问这个回环端口。
+- agent 不可用时自动回退 SSH 直采（`probe.py` 经 stdin 在目标机执行），页面可看到“采集方式”。
 
 ## 文件
 
 | 文件 | 说明 |
 |---|---|
-| `config.yaml` | 机器列表、采集间隔、agent 端口/令牌 |
+| `config.yaml` | 机器列表、采集间隔、agent 端口与安装目录 |
 | `server.py` | 后端：定时采集、SQLite、HTTP API、静态页面 |
 | `agent.py` | 目标机本地采集 agent（DCMI 直读，HTTP 服务） |
 | `probe.py` | DCMI 采集实现；也可单独运行调试 `python3 probe.py --pretty` |
@@ -48,14 +48,14 @@ ssh -N -L 18080:127.0.0.1:18080 jqf@115.120.90.25
 ```yaml
 server:      {bind: 127.0.0.1, port: 18080}   # 改这里需要重启后端
 collector:   {interval_seconds: 60, ...}      # 采集间隔 / 保留天数 / SSH 回退
-agent:       {port: 18081, token: "..."}      # agent 端口与共享令牌
+agent:       {port: 18081, remote_dir: ...}  # 回环端口与目标机安装目录
 machines:
   - name: hwb8
     ip: 192.168.0.110        # 内网地址：后端和部署工具用它访问
     external_ip: 115.120.47.8
     user: jqf
     # local: true            # 后端本机（直接读本地 DCMI，不需要 agent）
-    # transport: ssh         # 强制走 SSH 直采（默认 auto：agent 优先，失败回退）
+    # transport: ssh         # 强制走 SSH 直采（默认 auto：经 SSH 问 agent，失败再直采）
     # agent_group: HwHiAiUser  # systemd 启动 agent 时附加的组，DCMI 报 -8005 时用
 ```
 
@@ -110,9 +110,8 @@ tail -n 50 /mnt/sdb/jqf/hbm-agent/logs/agent.log
 |---|---|
 | 页面打不开 | 隧道是否在跑；`./manage.sh status`；`curl 127.0.0.1:18080/api/health` |
 | 某机显示失联 | `python3 deploy.py status`；该机 `systemctl --user status hbm-agent`；`ss -ltn \| grep 18081` |
-| 采集方式变成 SSH 直采 | agent 不可达，先看 `logs/` 与目标机 agent 日志；修好后下一分钟自动回到 Agent |
+| 采集方式变成 SSH 直采 | 经 SSH 问 agent 失败，先看 `logs/` 与目标机 agent 日志；修好后下一分钟自动回到 Agent（SSH） |
 | DCMI 报 `rc=-8005` | systemd 启动时缺 `HwHiAiUser` 组（hwb137 已遇到）。给该机配 `agent_group: HwHiAiUser` 后重新 deploy |
-| 改了 token | 重新 `deploy.py deploy`（agent.json 更新），后端下轮生效 |
 
 ## 说明
 
@@ -129,7 +128,7 @@ tail -n 50 /mnt/sdb/jqf/hbm-agent/logs/agent.log
 | 部署工作副本 | `/mnt/sdb/jqf/hbm-monitor`（服务运行目录，分支 `main`） |
 | 开发仓 | `/mnt/sdb/jqf/Work/AI-Daily/hbm-monitor`（从 bare 仓 clone） |
 
-`config.yaml`（含 token）、`data/`、`logs/`、`run/`、`__pycache__/` 不进版本库；
+`config.yaml`、`data/`、`logs/`、`run/`、`__pycache__/` 不进版本库；
 `config.example.yaml` 是脱敏模板，新机器参照它创建自己的 `config.yaml`。
 
 ### 开发与发布

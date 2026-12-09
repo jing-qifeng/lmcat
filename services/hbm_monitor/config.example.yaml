@@ -1,6 +1,7 @@
 # HBM 占用监控配置
 #
-# 架构：hwb25 跑 Web 后端；每台目标机跑本地采集 agent，后端经内网直连轮询。
+# 架构：hwb25 跑 Web 后端；每台目标机跑本地采集 agent。
+# 后端经 SSH 在目标机上执行 agent.py --dump，agent 只监听 127.0.0.1。
 # 改本文件后采集线程下一轮自动生效，不用重启后端。
 #
 # 新增机器：在 machines 里照抄一段，改 name / ip（内网地址）/ external_ip，
@@ -16,14 +17,12 @@ collector:
   day_bucket_seconds: 600  # “日分布”每格聚合 10 分钟
   retention_days: 30       # 采样保留天数
   agent_timeout_seconds: 10
-  ssh_fallback: true       # agent 不可用时，自动退回 SSH 直采
+  ssh_fallback: true       # 经 SSH 问 agent 失败时，自动退回 SSH 直采
   ssh_timeout_seconds: 25
   ssh_connect_timeout: 8
 
 agent:
-  port: 18081              # agent 监听端口（各机内网 IP 上）
-  bind: ""                 # 留空 = 绑定该机自己的内网 IP；可填 0.0.0.0
-  token: "CHANGE-ME-random-token"   # 后端与 agent 共享令牌
+  port: 18081              # 只在目标机 127.0.0.1 上监听，由启动参数传给 agent
   remote_dir: /mnt/sdb/jqf/hbm-agent
 
 # 机器列表：
