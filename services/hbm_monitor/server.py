@@ -6,7 +6,8 @@
 若 agent/隧道不可用，自动退回 SSH 直采（probe.py 经 stdin 在目标机执行）。
 
 - 数据落 SQLite（默认保留 30 天），提供 Web 看板与 JSON API；
-- 机器列表来自 config.yaml，采集线程每轮重新读取，增删机器无需重启。
+- 机器列表来自 config.yaml，采集线程每轮重新读取，增删改无需重启。
+  网页上的「管理机器」会改写这份配置里的 machines 段。
 
 用法：
     python3 server.py --config config.yaml
@@ -32,7 +33,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
@@ -152,6 +153,219 @@ def load_config(path):
         "machines": machines,
         "path": os.path.abspath(path),
     }
+
+
+_MACHINE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_MACHINE_USER = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}$")
+_IPV4 = re.compile(r"^(?:\d{1,3}\.){3}\d{1,3}$")
+
+
+def _ipv4(value, label):
+    text = str(value or "").strip()
+    if not _IPV4.fullmatch(text):
+        raise ValueError("%s需要 IPv4 地址" % label)
+    if any(int(part) > 255 for part in text.split(".")):
+        raise ValueError("%s不是合法 IPv4" % label)
+    return text
+
+
+def _as_bool(value):
+    if isinstance(value, bool):
+        return value
+    if value is None or value == "":
+        return False
+    return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+
+def normalize_machine(payload, existing):
+    """Check one machine against the other machines already in the config."""
+    if not isinstance(payload, dict):
+        raise ValueError("请求体必须是 JSON 对象")
+    name = str(payload.get("name") or "").strip()
+    if not _MACHINE_NAME.fullmatch(name):
+        raise ValueError("机器名只能包含字母、数字、点、下划线和短横线")
+    ip = _ipv4(payload.get("ip"), "内网地址")
+    external = str(payload.get("external_ip") or "").strip()
+    if external:
+        external = _ipv4(external, "公网地址")
+    user = str(payload.get("user") or "jqf").strip() or "jqf"
+    if not _MACHINE_USER.fullmatch(user):
+        raise ValueError("SSH 用户名不合法")
+    group = str(payload.get("agent_group") or "").strip()
+    if group and not _MACHINE_USER.fullmatch(group):
+        raise ValueError("agent 附加组不合法")
+    local = _as_bool(payload.get("local"))
+    for machine in existing:
+        if machine["name"] == name:
+            raise ValueError("机器名已存在：%s" % name)
+        if machine["ip"] == ip:
+            raise ValueError("内网地址已存在：%s" % ip)
+    record = {"name": name, "ip": ip, "user": user, "local": local}
+    if external:
+        record["external_ip"] = external
+    if group:
+        record["agent_group"] = group
+    return record
+
+
+def public_machine(machine):
+    """Fields the machine API may return. Never includes the agent token."""
+    return {
+        "name": machine["name"],
+        "ip": machine["ip"],
+        "external_ip": machine.get("external_ip") or "",
+        "user": machine.get("user") or "",
+        "local": bool(machine.get("local")),
+        "agent_group": machine.get("agent_group") or "",
+    }
+
+
+def _yaml_scalar(value):
+    text = str(value)
+    if re.fullmatch(r"[A-Za-z0-9_./-]+", text):
+        return text
+    return json.dumps(text, ensure_ascii=False)
+
+
+def machine_record(machine):
+    """Fields worth writing back. Defaults that were never set stay omitted."""
+    record = {
+        "name": machine["name"],
+        "ip": machine["ip"],
+        "user": machine.get("user") or "jqf",
+    }
+    if machine.get("external_ip"):
+        record["external_ip"] = machine["external_ip"]
+    port = int(machine.get("port") or 22)
+    if port != 22:
+        record["port"] = port
+    if machine.get("local"):
+        record["local"] = True
+    transport = machine.get("transport") or "auto"
+    if transport != "auto":
+        record["transport"] = transport
+    if machine.get("agent_group"):
+        record["agent_group"] = machine["agent_group"]
+    if machine.get("agent_url"):
+        record["agent_url"] = machine["agent_url"]
+    return record
+
+
+def _yaml_machine_block(record):
+    lines = []
+    for key in (
+        "name", "ip", "external_ip", "user", "port", "local", "transport",
+        "agent_group", "agent_url",
+    ):
+        if key not in record:
+            continue
+        value = record[key]
+        if key == "local":
+            if not value:
+                continue
+            rendered = "true"
+        else:
+            rendered = _yaml_scalar(value)
+        prefix = "  - " if not lines else "    "
+        lines.append(f"{prefix}{key}: {rendered}")
+    return "\n".join(lines) + "\n"
+
+
+def _yaml_with_machines(text, records):
+    match = re.search(r"(?m)^machines:[ \t]*(?:#.*)?$", text)
+    if match is None:
+        raise ValueError("配置里没有 machines 段")
+    prefix = text[: match.start()]
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    body = "machines:\n" + "".join(_yaml_machine_block(record) for record in records)
+    return prefix + body
+
+
+def _write_machines(path, records):
+    """Replace the machines list. Text before that key, including the token, stays."""
+    with open(path, encoding="utf-8") as fh:
+        original = fh.read()
+    if path.endswith(".json"):
+        raw = json.loads(original)
+        raw["machines"] = records
+        updated = json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
+    else:
+        updated = _yaml_with_machines(original, records)
+    _atomic_write(path, updated)
+    try:
+        loaded = load_config(path)["machines"]
+    except Exception:
+        _atomic_write(path, original)
+        raise
+    if [item["name"] for item in loaded] != [item["name"] for item in records]:
+        _atomic_write(path, original)
+        raise ValueError("配置已写回，但机器列表不一致")
+    return loaded
+
+
+def _kept_fields(machine):
+    """Settings the edit form does not show, so a save does not drop them."""
+    kept = {}
+    port = int(machine.get("port") or 22)
+    if port != 22:
+        kept["port"] = port
+    transport = machine.get("transport") or "auto"
+    if transport != "auto":
+        kept["transport"] = transport
+    if machine.get("agent_url"):
+        kept["agent_url"] = machine["agent_url"]
+    return kept
+
+
+def _atomic_write(path, text):
+    mode = os.stat(path).st_mode
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def add_machine(path, payload):
+    """Append one machine. Existing machines and the token stay as they are."""
+    existing = load_config(path)["machines"]
+    record = normalize_machine(payload, existing)
+    loaded = _write_machines(path, [machine_record(item) for item in existing] + [record])
+    return next(item for item in loaded if item["name"] == record["name"])
+
+
+def update_machine(path, name, payload):
+    """Replace one machine in place. The list order does not change."""
+    existing = load_config(path)["machines"]
+    index = next((i for i, item in enumerate(existing) if item["name"] == name), None)
+    if index is None:
+        raise LookupError(f"没有这台机器：{name}")
+    others = [item for item in existing if item["name"] != name]
+    record = normalize_machine(payload, others)
+    record.update(_kept_fields(existing[index]))
+    records = [machine_record(item) for item in existing]
+    records[index] = record
+    loaded = _write_machines(path, records)
+    return loaded[index]
+
+
+def delete_machine(path, name):
+    """Remove one machine. Sample history in the database is left untouched."""
+    existing = load_config(path)["machines"]
+    if not any(item["name"] == name for item in existing):
+        raise LookupError(f"没有这台机器：{name}")
+    if len(existing) <= 1:
+        raise ValueError("至少保留一台机器")
+    records = [machine_record(item) for item in existing if item["name"] != name]
+    _write_machines(path, records)
 
 
 class ConfigStore:
@@ -656,6 +870,16 @@ class App:
         }
 
 
+def _machine_path_name(path):
+    prefix = "/api/machines/"
+    if not path.startswith(prefix):
+        return None
+    name = unquote(path[len(prefix):]).strip()
+    if not name or "/" in name:
+        return None
+    return name
+
+
 # ---------------------------------------------------------------- http
 
 class Handler(BaseHTTPRequestHandler):
@@ -695,6 +919,56 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self):  # noqa: N802
         self.do_GET()
 
+    def _read_json(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 8192:
+            self._json({"error": "payload too large"}, 413)
+            return None
+        raw = self.rfile.read(length) if length else b""
+        try:
+            return json.loads(raw.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._json({"error": "invalid json"}, 400)
+            return None
+
+    def _machine_result(self, fn, *args, status=200):
+        try:
+            machine = fn(self.server.app.config_store.path, *args)
+        except LookupError as exc:
+            return self._json({"error": str(exc)}, 404)
+        except ValueError as exc:
+            return self._json({"error": str(exc)}, 400)
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            return self._json({"error": "%s: %s" % (type(exc).__name__, exc)}, 500)
+        if machine is None:
+            return self._json({"ok": True}, status)
+        return self._json({"ok": True, "machine": public_machine(machine)}, status)
+
+    def do_POST(self):  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/machines":
+            return self._json({"error": "not found"}, 404)
+        payload = self._read_json()
+        if payload is None:
+            return None
+        return self._machine_result(add_machine, payload, status=201)
+
+    def do_PUT(self):  # noqa: N802
+        name = _machine_path_name(urlparse(self.path).path)
+        if name is None:
+            return self._json({"error": "not found"}, 404)
+        payload = self._read_json()
+        if payload is None:
+            return None
+        return self._machine_result(update_machine, name, payload)
+
+    def do_DELETE(self):  # noqa: N802
+        name = _machine_path_name(urlparse(self.path).path)
+        if name is None:
+            return self._json({"error": "not found"}, 404)
+        return self._machine_result(delete_machine, name)
+
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -716,6 +990,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(app.build_state(machine, date_str))
             if path == "/api/health":
                 return self._json(app.health())
+            if path == "/api/machines":
+                cfg = app.config_store.get()
+                return self._json({
+                    "machines": [public_machine(item) for item in cfg["machines"]],
+                })
             return self._json({"error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

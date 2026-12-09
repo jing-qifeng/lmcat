@@ -7,8 +7,9 @@ import sys
 from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from lmcat.results import ResultRepository
@@ -107,6 +108,42 @@ def create_app(
         payload["site"] = "lmcat-v0.2"
         payload["results_mock"] = mock_results
         return JSONResponse(payload)
+
+    def _machine_response(fn, *args, status_code: int = 200):
+        try:
+            machine = fn(*args)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if machine is None:
+            return JSONResponse({"ok": True}, status_code=status_code)
+        return JSONResponse(
+            {"ok": True, "machine": hbm.public_machine(machine)},
+            status_code=status_code,
+        )
+
+    @app.get("/api/machines")
+    def machines() -> dict[str, list[dict[str, object]]]:
+        cfg = config_store.get()
+        return {"machines": [hbm.public_machine(item) for item in cfg["machines"]]}
+
+    @app.post("/api/machines", status_code=201)
+    def create_machine(payload: Annotated[dict[str, object], Body()]) -> JSONResponse:
+        return _machine_response(
+            hbm.add_machine, config_store.path, payload, status_code=201
+        )
+
+    @app.put("/api/machines/{name}")
+    def replace_machine(
+        name: str,
+        payload: Annotated[dict[str, object], Body()],
+    ) -> JSONResponse:
+        return _machine_response(hbm.update_machine, config_store.path, name, payload)
+
+    @app.delete("/api/machines/{name}")
+    def remove_machine(name: str) -> JSONResponse:
+        return _machine_response(hbm.delete_machine, config_store.path, name)
 
     @app.get("/api/state")
     def state(

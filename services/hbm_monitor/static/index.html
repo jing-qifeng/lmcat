@@ -28,11 +28,40 @@
       </div>
       <div class="live"><i id="live-dot" class="dot off"></i><span id="live-text">连接中</span><span id="countdown" class="countdown"></span></div>
       <div class="clock mono" id="clock">--:--:--</div>
+      <button id="manage-btn" class="ghost-btn" type="button">管理机器</button>
       <button id="refresh-btn" class="ghost-btn" title="立即刷新">刷新</button>
     </div>
   </header>
 
   <nav class="machines" id="machines" aria-label="选择机器"></nav>
+
+  <dialog id="manage-machines" class="manage-dialog">
+    <div class="manage-body">
+      <div class="manage-head">
+        <h2>管理机器</h2>
+        <button type="button" id="manage-close" class="ghost-btn">关闭</button>
+      </div>
+      <p class="hint">顺序与页面上的机器按钮一致。改动写入监控配置，下一轮采集生效。远程机器仍要部署采集 agent。</p>
+      <div id="manage-list"></div>
+      <p id="manage-error" class="form-error hidden"></p>
+      <form id="machine-form" class="add-form hidden">
+        <h3 id="machine-form-title">添加机器</h3>
+        <label>名字<input name="name" required autocomplete="off" placeholder="hwb99"></label>
+        <label>内网地址<input name="ip" required autocomplete="off" placeholder="192.168.0.0" inputmode="decimal"></label>
+        <label>公网地址<input name="external_ip" autocomplete="off" placeholder="可选" inputmode="decimal"></label>
+        <label>SSH 用户<input name="user" value="jqf" autocomplete="off"></label>
+        <label>agent 附加组<input name="agent_group" autocomplete="off" placeholder="DCMI 报 -8005 时填 HwHiAiUser"></label>
+        <label class="check"><input name="local" type="checkbox">本机直接采集，不部署 agent</label>
+        <div class="add-actions">
+          <button type="button" id="machine-form-cancel" class="ghost-btn">取消</button>
+          <button type="submit" id="machine-form-submit" class="ghost-btn">添加</button>
+        </div>
+      </form>
+      <div class="add-actions">
+        <button type="button" id="manage-add" class="ghost-btn">添加机器</button>
+      </div>
+    </div>
+  </dialog>
 
   <div id="banner" class="banner hidden"></div>
 

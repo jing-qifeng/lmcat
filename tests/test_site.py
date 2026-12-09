@@ -45,3 +45,83 @@ def test_demo_site_serves_hbm_and_results(tmp_path):
         bare = client.get("/hbm", follow_redirects=False)
         assert bare.status_code == 307
         assert client.get("/healthz").json()["status"] == "ok"
+        assert 'id="manage-btn"' in hbm.text
+        assert "管理机器" in hbm.text
+        assert 'id="add-machine"' not in hbm.text
+
+
+def test_add_machine_appends_config_without_touching_token(tmp_path):
+    source = repo_root() / "services" / "hbm_monitor" / "config.example.yaml"
+    config = tmp_path / "config.yaml"
+    original = source.read_text(encoding="utf-8")
+    config.write_text(original, encoding="utf-8")
+    app = create_app(
+        demo=True,
+        hbm_config=config,
+        hbm_db=tmp_path / "hbm.db",
+        results_db=tmp_path / "lmcat.db",
+        seed_hours=0.02,
+    )
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/machines",
+            json={
+                "name": "hwb99",
+                "ip": "192.168.0.9",
+                "external_ip": "203.0.113.9",
+                "user": "jqf",
+            },
+        )
+        assert created.status_code == 201
+        body = created.json()["machine"]
+        assert body["name"] == "hwb99"
+        assert body["local"] is False
+        assert "token" not in created.text
+        names = [item["name"] for item in client.get("/api/state").json()["machines"]]
+        assert names[-1] == "hwb99"
+        duplicate = client.post(
+            "/api/machines",
+            json={"name": "hwb99", "ip": "192.168.0.10"},
+        )
+        assert duplicate.status_code == 400
+        same_ip = client.post(
+            "/api/machines",
+            json={"name": "hwb100", "ip": "192.168.0.9"},
+        )
+        assert same_ip.status_code == 400
+        listed = [
+            item["name"] for item in client.get("/api/machines").json()["machines"]
+        ]
+        assert listed == ["hwb8", "hwb12", "hwb25", "hwb137", "hwb99"]
+        edited = client.put(
+            "/api/machines/hwb99",
+            json={
+                "name": "hwb98",
+                "ip": "192.168.0.19",
+                "external_ip": "203.0.113.19",
+                "user": "jqf",
+                "local": True,
+                "agent_group": "HwHiAiUser",
+            },
+        )
+        assert edited.status_code == 200
+        assert edited.json()["machine"]["ip"] == "192.168.0.19"
+        assert edited.json()["machine"]["local"] is True
+        after_edit = [
+            item["name"] for item in client.get("/api/machines").json()["machines"]
+        ]
+        assert after_edit == ["hwb8", "hwb12", "hwb25", "hwb137", "hwb98"]
+        removed = client.delete("/api/machines/hwb98")
+        assert removed.status_code == 200
+        after_delete = [
+            item["name"] for item in client.get("/api/machines").json()["machines"]
+        ]
+        assert after_delete == ["hwb8", "hwb12", "hwb25", "hwb137"]
+        missing = client.delete("/api/machines/hwb98")
+        assert missing.status_code == 404
+    written = config.read_text(encoding="utf-8")
+    assert written.split("machines:", 1)[0] == original.split("machines:", 1)[0]
+    assert "CHANGE-ME-random-token" in written
+    assert "agent_group: HwHiAiUser" in written
+    assert "name: hwb99" not in written
+    assert "192.168.0.110" in written

@@ -1,5 +1,7 @@
 'use strict';
 
+const manageState = { machines: [] };
+
 const state = {
   machine: localStorage.getItem('hbm.machine') || null,
   date: null,          // null = 自动跟随今天
@@ -307,6 +309,147 @@ function tickCountdown() {
   el('countdown').textContent = state.error ? `${left}s 后重试` : `${left}s 后刷新`;
 }
 
+/* ---------------------------------------------------------------- machines */
+
+function showManageError(text) {
+  const node = el('manage-error');
+  node.textContent = text || '';
+  node.classList.toggle('hidden', !text);
+}
+
+function hideMachineForm() {
+  el('machine-form').classList.add('hidden');
+  el('manage-add').classList.remove('hidden');
+}
+
+function showMachineForm(machine) {
+  const form = el('machine-form');
+  form.dataset.original = machine ? machine.name : '';
+  form.elements.name.value = machine ? machine.name : '';
+  form.elements.ip.value = machine ? machine.ip : '';
+  form.elements.external_ip.value = machine ? (machine.external_ip || '') : '';
+  form.elements.user.value = machine ? (machine.user || 'jqf') : 'jqf';
+  form.elements.agent_group.value = machine ? (machine.agent_group || '') : '';
+  form.elements.local.checked = Boolean(machine && machine.local);
+  el('machine-form-title').textContent = machine ? '修改机器' : '添加机器';
+  el('machine-form-submit').textContent = machine ? '保存' : '添加';
+  el('manage-add').classList.add('hidden');
+  form.classList.remove('hidden');
+  showManageError('');
+  form.elements.name.focus();
+}
+
+function renderManageList(machines) {
+  manageState.machines = machines;
+  const box = el('manage-list');
+  box.replaceChildren();
+  for (const machine of machines) {
+    const row = document.createElement('div');
+    row.className = 'manage-row';
+    const main = document.createElement('div');
+    const name = document.createElement('div');
+    name.className = 'manage-name';
+    name.textContent = machine.name;
+    const meta = document.createElement('div');
+    meta.className = 'manage-meta';
+    const bits = [machine.ip];
+    if (machine.external_ip) bits.push(`外网 ${machine.external_ip}`);
+    bits.push(machine.user || 'jqf');
+    if (machine.local) bits.push('本机直接采集');
+    if (machine.agent_group) bits.push(machine.agent_group);
+    meta.textContent = bits.join(' · ');
+    main.append(name, meta);
+    const actions = document.createElement('div');
+    actions.className = 'manage-actions';
+    for (const [act, label] of [['edit', '修改'], ['delete', '删除']]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ghost-btn';
+      button.dataset.act = act;
+      button.dataset.name = machine.name;
+      button.textContent = label;
+      actions.append(button);
+    }
+    row.append(main, actions);
+    box.append(row);
+  }
+}
+
+async function refreshManageList() {
+  const res = await fetch('/api/machines', { cache: 'no-store' });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(payload.detail || payload.error || ('HTTP ' + res.status));
+  renderManageList(payload.machines || []);
+}
+
+async function openManage() {
+  showManageError('');
+  hideMachineForm();
+  el('manage-machines').showModal();
+  try {
+    await refreshManageList();
+  } catch (err) {
+    showManageError(err.message);
+  }
+}
+
+async function submitMachineForm(event) {
+  event.preventDefault();
+  const form = el('machine-form');
+  const original = form.dataset.original || '';
+  const body = Object.fromEntries(new FormData(form).entries());
+  body.local = form.elements.local.checked;
+  const submit = el('machine-form-submit');
+  submit.disabled = true;
+  showManageError('');
+  try {
+    const res = await fetch(original ? `/api/machines/${encodeURIComponent(original)}` : '/api/machines', {
+      method: original ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showManageError(payload.detail || payload.error || ('HTTP ' + res.status));
+      return;
+    }
+    hideMachineForm();
+    form.reset();
+    await refreshManageList();
+    if (!original) {
+      state.machine = payload.machine.name;
+      localStorage.setItem('hbm.machine', state.machine);
+    } else if (state.machine === original) {
+      state.machine = payload.machine.name;
+      localStorage.setItem('hbm.machine', state.machine);
+    }
+    load();
+  } catch (err) {
+    showManageError(err.message);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+async function removeMachine(machine) {
+  if (!window.confirm(`从监控里去掉 ${machine.name}？已经采集的历史还留在库里。`)) return;
+  showManageError('');
+  try {
+    const res = await fetch(`/api/machines/${encodeURIComponent(machine.name)}`, { method: 'DELETE' });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showManageError(payload.detail || payload.error || ('HTTP ' + res.status));
+      return;
+    }
+    if (el('machine-form').dataset.original === machine.name) hideMachineForm();
+    if (state.machine === machine.name) state.machine = null;
+    await refreshManageList();
+    load();
+  } catch (err) {
+    showManageError(err.message);
+  }
+}
+
 /* ---------------------------------------------------------------- events */
 
 function bindEvents() {
@@ -322,6 +465,23 @@ function bindEvents() {
     state.dateAuto = true;
     state.date = null;
     load();
+  });
+
+  const manageDialog = el('manage-machines');
+  const machineForm = el('machine-form');
+  const manageError = el('manage-error');
+  el('manage-btn').addEventListener('click', () => openManage());
+  el('manage-close').addEventListener('click', () => manageDialog.close());
+  el('manage-add').addEventListener('click', () => showMachineForm(null));
+  el('machine-form-cancel').addEventListener('click', () => hideMachineForm());
+  machineForm.addEventListener('submit', (event) => submitMachineForm(event));
+  el('manage-list').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-act]');
+    if (!button) return;
+    const machine = manageState.machines.find((item) => item.name === button.dataset.name);
+    if (!machine) return;
+    if (button.dataset.act === 'edit') showMachineForm(machine);
+    if (button.dataset.act === 'delete') removeMachine(machine);
   });
 
   const tip = el('tooltip');
