@@ -4,8 +4,7 @@
 # 后端经 SSH 在目标机上执行 agent.py --dump，agent 只监听 127.0.0.1。
 # 改本文件后采集线程下一轮自动生效，不用重启后端。
 #
-# 新增机器：在 machines 里照抄一段，改 name / ip（内网地址）/ external_ip，
-# 然后执行：python3 deploy.py deploy --only <name>
+# 机器在网站「管理机器」里添加。安装 lmcat 时不会下发采集脚本。
 
 server:
   bind: 127.0.0.1        # 只监听本机，外部通过 SSH 隧道访问

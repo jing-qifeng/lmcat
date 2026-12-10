@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI
 
 from lmcat.config import initialize_home, load_config
-from lmcat.site.app import resolve_hbm_config, serve_site_app
+from lmcat.site.app import serve_site_app
 from lmcat.web import WebServer, WebServerError, web_health_url
 
 
@@ -23,8 +23,11 @@ def test_serve_site_reads_live_results(monkeypatch, tmp_path: Path):
     assert captured["demo"] is False
     assert captured["mock_results"] is False
     assert captured["results_db"] == tmp_path / "lmcat.db"
-    assert captured["hbm_config"] == resolve_hbm_config()
-    assert captured["hbm_db"] == resolve_hbm_config().parent / "data" / "hbm.db"
+    assert captured["hbm_config"] == tmp_path / "hbmm" / "config.yaml"
+    assert captured["hbm_db"] == tmp_path / "hbmm" / "hbm.db"
+    text = (tmp_path / "hbmm" / "config.yaml").read_text(encoding="utf-8")
+    assert text.rstrip().endswith("machines:")
+    assert "name: hwb8" not in text
 
 
 def test_embedded_server_uses_the_serve_site(monkeypatch, tmp_path: Path):

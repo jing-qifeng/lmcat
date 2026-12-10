@@ -12,6 +12,7 @@ from typing import Annotated
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
+from lmcat.hbmm import ensure_runtime, package_dir
 from lmcat.results import ResultRepository
 from lmcat.site.demo_results import seed_demo_results
 
@@ -28,32 +29,19 @@ _MEDIA = {
 }
 
 
-def repo_root() -> Path:
-    """Return the lmcat-v0.2 checkout that contains services/hbm_monitor."""
-    return Path(__file__).resolve().parents[3]
-
-
-def hbm_service_dir() -> Path:
-    """Return the HBM monitor directory shipped in this checkout."""
-    return repo_root() / "services" / "hbm_monitor"
-
-
-def resolve_hbm_config() -> Path:
-    """Prefer the operator's HBM config, otherwise the example file."""
-    local = hbm_service_dir() / "config.yaml"
-    return local if local.is_file() else hbm_service_dir() / "config.example.yaml"
-
-
 def serve_site_app(home: Path) -> FastAPI:
     """Build the site served by ``lmcat serve`` on its single web port.
 
     Results come from the runtime database. HBM samples are real, not seeded.
+    The monitor code is the installed ``lmcat.hbmm`` package. Its config and
+    sample database live under ``home / "hbmm"``.
     """
+    hbm_config, hbm_db = ensure_runtime(home)
     return create_app(
         demo=False,
         mock_results=False,
-        hbm_config=resolve_hbm_config(),
-        hbm_db=hbm_service_dir() / "data" / "hbm.db",
+        hbm_config=hbm_config,
+        hbm_db=hbm_db,
         results_db=home / "lmcat.db",
     )
 
@@ -89,7 +77,7 @@ def create_app(
     ``demo`` only affects HBM samples. Test results stay mocked until
     ``mock_results`` is turned off.
     """
-    service_dir = repo_root() / "services" / "hbm_monitor"
+    service_dir = package_dir()
     hbm = _load_hbm(service_dir)
     config_store = hbm.ConfigStore(str(hbm_config))
     config = config_store.get()

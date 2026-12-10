@@ -26,6 +26,7 @@ def test_root_help_lists_command_groups():
     assert "env" in result.stdout
     assert "init" in result.stdout
     assert "serve" in result.stdout
+    assert "hbmm" in result.stdout
 
 
 def test_each_command_group_has_detailed_help():
@@ -40,11 +41,24 @@ def test_each_command_group_has_detailed_help():
         ["env", "--help"],
         ["env", "add", "--help"],
         ["res", "--help"],
+        ["hbmm", "--help"],
+        ["hbmm", "start", "--help"],
+        ["hbmm", "stop", "--help"],
     ):
         result = runner.invoke(app, arguments)
         assert result.exit_code == 0, result.stdout
         assert "Usage:" in result.stdout
         assert "Options" in result.stdout
+
+
+def test_hbmm_start_and_stop_are_placeholders():
+    start = runner.invoke(app, ["hbmm", "start"])
+    stop = runner.invoke(app, ["hbmm", "stop"])
+
+    assert start.exit_code == 0
+    assert "not implemented yet" in start.stdout
+    assert stop.exit_code == 0
+    assert "not implemented yet" in stop.stdout
 
 
 def test_init_creates_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):

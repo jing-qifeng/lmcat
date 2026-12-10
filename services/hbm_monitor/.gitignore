@@ -1,8 +1,0 @@
-data/
-logs/
-run/
-__pycache__/
-*.pyc
-config.yaml
-*.pid
-._*

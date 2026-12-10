@@ -57,6 +57,25 @@ function totalChips(machines) {
 
 function render(data) {
   const sel = data.selected;
+  if (!sel) {
+    el('subtitle').textContent =
+      `Ascend · 0 台 · 每 ${data.refresh_seconds}s 采集`
+      + (data.demo ? ' · 演示数据' : '');
+    renderMachines([], '');
+    el('banner').classList.add('hidden');
+    el('banner').textContent = '';
+    el('stats').innerHTML = '';
+    el('card-grid').innerHTML = '<div class="empty-state">还没有机器。打开「管理机器」添加。</div>';
+    el('heat-history').innerHTML = '';
+    el('heat-daily').innerHTML = '';
+    el('hist-min').textContent = data.history_minutes;
+    el('foot-interval').textContent = data.refresh_seconds;
+    el('foot-retention').textContent = data.retention_days;
+    el('foot-stamp').textContent = `后端时间 ${timeOf(data.now)}`;
+    el('snapshot-time').textContent = '暂无采集数据';
+    setLive(data.demo ? '演示模式' : '实时', false);
+    return;
+  }
   el('subtitle').textContent =
     `Ascend · ${data.machines.length} 台 · ${totalChips(data.machines)} 卡 · 每 ${data.refresh_seconds}s 采集`
     + (data.demo ? ' · 演示数据' : '');
@@ -280,9 +299,14 @@ async function load() {
     const data = await res.json();
     state.data = data;
     state.error = null;
-    state.machine = data.selected.name;
-    state.date = data.selected.daily.date;
-    localStorage.setItem('hbm.machine', state.machine);
+    if (data.selected) {
+      state.machine = data.selected.name;
+      state.date = data.selected.daily.date;
+      localStorage.setItem('hbm.machine', state.machine);
+    } else {
+      state.machine = '';
+      localStorage.removeItem('hbm.machine');
+    }
     render(data);
   } catch (err) {
     state.error = err;

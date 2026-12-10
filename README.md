@@ -6,7 +6,7 @@ lmcat 在一台 Linux 控制机上跑 LMCache-Ascend 的定时测试，并把测
 
 ## 部署出来的是什么
 
-控制机上有两个长期进程，采集 agent 装在每台昇腾机器上。
+`uv tool install` 把 lmcat 和 HBM 监控（hbmm）一起装好。控制机上的长期进程是 `lmcat serve`。采集 agent 不在安装时下发；机器在网站上添加。
 
 ```
 控制机
@@ -39,19 +39,17 @@ lmcat 在一台 Linux 控制机上跑 LMCache-Ascend 的定时测试，并把测
 
 - `/usr/local/dcmi/libdcmi.so`（可用环境变量 `DCMI_LIB` 改路径）。
 - `python3`。agent 只用标准库。
-- 优先有用户级 systemd。部署脚本会尝试 `loginctl enable-linger`，机器重启后 agent 仍会拉起。没有 systemd 时退回 `nohup`，重启机器后需要重新部署。
-- DCMI 返回 `rc=-8005` 时，给这台机器配置 `agent_group`（例如 `HwHiAiUser`），让 agent 带着该组启动。
+- 采集 agent 以后由网站上的环境初始化下发。安装 lmcat 时不部署这些脚本。
+- DCMI 返回 `rc=-8005` 时，给这台机器配置 `agent_group`（例如 `HwHiAiUser`）。
 
 agent 不对网卡监听。控制机 SSH 进去，在目标机本机访问回环端口。
 
 ## 安装控制机
 
-需要可编辑安装：`src/lmcat/site/app.py` 在检出目录里，才能向上找到 `services/hbm_monitor`。
-
-推荐直接安装为 uv tool：
+HBM 监控在 `lmcat.hbmm` 里，随安装包一起发布。装好就能用，不必另外部署采集脚本，也不必保留一份检出目录。
 
 ```bash
-uv tool install --editable git+https://github.com/jing-qifeng/lmcat.git@lmcat-v0.2
+uv tool install git+https://github.com/jing-qifeng/lmcat.git@lmcat-v0.2
 ```
 
 更新：
@@ -63,20 +61,18 @@ uv tool upgrade lmcat
 内网不能访问 GitHub 时，先复制仓库，再从本地目录安装：
 
 ```bash
-uv tool install --editable /path/to/lmcat-v0.2
+uv tool install /path/to/lmcat-v0.2
 ```
 
-`lmcat` 位于 `uv tool dir --bin`（默认 `~/.local/bin`）。可编辑安装使用检出里的源码。从 Git 安装后，用 `uv tool list --show-paths` 看检出位置，下文的 `/path/to/lmcat-v0.2` 换成该目录。
+`lmcat` 位于 `uv tool dir --bin`（默认 `~/.local/bin`）。
 
-在仓库根目录按 `uv.lock` 同步环境。这会创建 `.venv`，开机自启单元使用其中的 `lmcat`：
+在仓库里开发时，用锁定文件同步环境：
 
 ```bash
 cd /path/to/lmcat-v0.2
 uv sync
-lmcat --help
+uv run lmcat --help
 ```
-
-拉过新代码或改过依赖后，在同一目录重新执行 `uv sync`。`lmcat` 来自 `uv tool install` 时，再执行 `uv tool upgrade lmcat`。
 
 ## 初始化运行目录
 
@@ -95,6 +91,8 @@ lmcat init
 | `$LMCAT_HOME/lmcache-ascend_configs/lmca_config.yaml` | 写入 `vllm.env.LMCACHE_CONFIG_FILE` 的 LMCache 配置 |
 | `$LMCAT_HOME/logs/`、`run/`、`artifacts/` | 日志、进程状态、产物 |
 | `$LMCAT_HOME/lmcat.db` | 测试结果库。第一次写入结果时才出现 |
+| `$LMCAT_HOME/hbmm/config.yaml` | HBM 机器清单。网站第一次启动时生成，机器列表为空 |
+| `$LMCAT_HOME/hbmm/hbm.db` | HBM 采样库。第一次采集时出现 |
 
 `config.yaml`、数据库和日志不要提交进 Git。
 
@@ -112,53 +110,18 @@ lmcat init
 - `serve.schedule`：本机时区的 `HH:MM`，默认 `02:00`。
 - `serve.web_host` / `serve.web_port`：唯一的网站地址，默认 `0.0.0.0:8999`。只在本机看的话把 `web_host` 改成 `127.0.0.1`。测试结果读 `$LMCAT_HOME/lmcat.db`。库还不存在时结果页是空的。
 
-## 填写 HBM 机器列表
+## HBM 监控
+
+服务入口是 `lmcat hbmm`。`start` 和 `stop` 目前是占位，不会拉起或停止进程。采集线程仍由 `lmcat serve` 带起。
 
 ```bash
-cp services/hbm_monitor/config.example.yaml services/hbm_monitor/config.yaml
+lmcat hbmm start
+lmcat hbmm stop
 ```
 
-`config.yaml` 已被 `services/hbm_monitor/.gitignore` 忽略。示例里的机器名和地址只是格式样例，换成自己的清单。至少一台。
+机器和环境初始化在网站的 HBM 页里做：打开 `/hbm/`，用「管理机器」添加。第一次打开网站时，`$LMCAT_HOME/hbmm/config.yaml` 由安装包里的示例生成，机器列表是空的。安装阶段不往目标机拷贝 `agent.py` 或 `probe.py`。
 
-```yaml
-server:
-  bind: 127.0.0.1          # 仅独立运行 server.py 时使用；lmcat serve 不读这个端口
-  port: 18080
-collector:
-  interval_seconds: 60
-  retention_days: 30
-  ssh_fallback: true       # 经 SSH 问 agent 失败时，改为 SSH 上直接采
-agent:
-  port: 18081              # 目标机 127.0.0.1 上的端口
-  remote_dir: /mnt/sdb/jqf/hbm-agent
-machines:
-  - name: hwb25
-    ip: 192.168.0.122      # 控制机用来 SSH 的地址
-    external_ip: 203.0.113.25
-    user: jqf
-    local: true            # lmcat serve 就跑在这台机器上：直接读本机 DCMI，不部署 agent
-  - name: hwb8
-    ip: 192.168.0.110
-    external_ip: 203.0.113.8
-    user: jqf
-    # agent_group: HwHiAiUser
-```
-
-`local: true` 只能标在实际运行 `lmcat serve` 的那一台。增删机器后，采集线程下一轮会重读配置，不用为了改清单而重启。字段说明和故障现象见 [services/hbm_monitor/README.md](services/hbm_monitor/README.md)。
-
-## 部署采集 agent
-
-在**即将运行 `lmcat serve` 的那台控制机**上执行。它要用配置里的 `user@ip` 免密 SSH 出去。`local: true` 的机器默认跳过。
-
-```bash
-cd /path/to/lmcat-v0.2
-uv run services/hbm_monitor/deploy.py deploy
-uv run services/hbm_monitor/deploy.py status
-```
-
-只更新一台：`uv run services/hbm_monitor/deploy.py deploy --only <name>`。
-
-脚本把 `agent.py` 和 `probe.py` 拷到 `agent.remote_dir`，并写成用户级 systemd 服务 `hbm-agent.service`（失败时退回 `nohup`）。agent 只监听 `127.0.0.1`。
+`local: true` 只能标在实际运行 `lmcat serve` 的那一台。增删机器后，采集线程下一轮会重读配置。
 
 ## 启动调度进程
 
@@ -169,7 +132,7 @@ lmcat serve start
 lmcat serve status
 ```
 
-`start` 把工作进程放到新会话后立即返回。状态记在 `$LMCAT_HOME/run/serve.json`，日志在 `$LMCAT_HOME/logs/serve.log`。`Web health` 为 `healthy` 表示网站已在 `serve.web_port` 上应答。HBM 按 `services/hbm_monitor/config.yaml` 真实采集，采样库在 `services/hbm_monitor/data/hbm.db`。还没有这份配置时，会退回 `config.example.yaml`。
+`start` 把工作进程放到新会话后立即返回。状态记在 `$LMCAT_HOME/run/serve.json`，日志在 `$LMCAT_HOME/logs/serve.log`。`Web health` 为 `healthy` 表示网站已在 `serve.web_port` 上应答。HBM 读取 `$LMCAT_HOME/hbmm/config.yaml`，采样写入 `$LMCAT_HOME/hbmm/hbm.db`。还没有机器时，看板是空的。
 
 停掉调度和网站：`lmcat serve stop`。
 
@@ -201,16 +164,15 @@ Description=lmcat daily scheduler
 Type=oneshot
 RemainAfterExit=yes
 Environment=LMCAT_HOME=%h/.lmcat
-Environment=PATH=%h/lmcat-v0.2/.venv/bin:/usr/local/bin:/usr/bin
-WorkingDirectory=%h/lmcat-v0.2
-ExecStart=%h/lmcat-v0.2/.venv/bin/lmcat serve start
-ExecStop=%h/lmcat-v0.2/.venv/bin/lmcat serve stop
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/lmcat serve start
+ExecStop=%h/.local/bin/lmcat serve stop
 
 [Install]
 WantedBy=default.target
 ```
 
-把 `%h/lmcat-v0.2` 和 `LMCAT_HOME` 换成实际路径。`.venv` 由该目录下的 `uv sync` 生成。改用 uv tool 的可执行文件时，把三处 `.venv/bin/lmcat` 换成 `uv tool dir --bin` 里的 `lmcat`（默认 `%h/.local/bin/lmcat`）。`PATH` 里要有 `vllm` 和 `serve.install_command` 使用的 `pip`。网站地址只由 `$LMCAT_HOME/config.yaml` 里的 `serve.web_host` / `serve.web_port` 决定。
+把 `LMCAT_HOME` 换成实际路径。`lmcat` 用 `uv tool dir --bin` 里的可执行文件（默认 `%h/.local/bin/lmcat`）。`PATH` 里要有 `vllm` 和 `serve.install_command` 使用的 `pip`。网站地址只由 `$LMCAT_HOME/config.yaml` 里的 `serve.web_host` / `serve.web_port` 决定。
 
 ```bash
 systemctl --user daemon-reload
@@ -223,25 +185,19 @@ systemctl --user enable --now lmcat-serve.service
 lmcat serve status
 curl -fsS http://127.0.0.1:8999/healthz
 curl -fsS http://127.0.0.1:8999/api/health
-uv run services/hbm_monitor/deploy.py status
 ```
 
-`/healthz` 返回 `{"status":"ok"}`。`/api/health` 里能看到各机最近一次采集。`deploy.py status` 里每台非本机的「本机自检」和「SSH 链路」都应成功。DCMI、失联和 `rc=-8005` 的处理见 [services/hbm_monitor/README.md](services/hbm_monitor/README.md)。
+`/healthz` 返回 `{"status":"ok"}`。`/api/health` 里能看到各机最近一次采集。还没有添加机器时，`machines` 是空列表。
 
 ## 升级
 
 ```bash
-cd /path/to/lmcat-v0.2
-git pull --ff-only
-uv sync
 uv tool upgrade lmcat
 lmcat serve stop
 lmcat serve start
 ```
 
-`uv tool upgrade` 对应上面的 uv tool 安装。只在检出里做了 `uv sync`、没有安装 tool 时，省去这一条。从 Git 可编辑安装时，`uv tool upgrade lmcat` 会更新到该分支的最新提交。
-
-若改了 `services/hbm_monitor/agent.py` 或 `probe.py`，还要在控制机上重新执行 `uv run services/hbm_monitor/deploy.py deploy`。采集配置的变更下一轮自动生效，不必为此重启网站。
+在检出目录里用 `uv sync` 开发时，先 `git pull --ff-only`，再 `uv sync`，然后同样重启 `lmcat serve`。网页上改过的机器清单留在 `$LMCAT_HOME/hbmm/config.yaml`，升级不会覆盖它。
 
 ## 备份
 
@@ -249,8 +205,8 @@ lmcat serve start
 |---|---|
 | 主配置与 LMCache 配置 | `$LMCAT_HOME/config.yaml`、`$LMCAT_HOME/lmcache-ascend_configs/` |
 | 测试结果 | `$LMCAT_HOME/lmcat.db` |
-| HBM 机器清单 | `services/hbm_monitor/config.yaml` |
-| HBM 采样 | `services/hbm_monitor/data/hbm.db` |
+| HBM 机器清单 | `$LMCAT_HOME/hbmm/config.yaml` |
+| HBM 采样 | `$LMCAT_HOME/hbmm/hbm.db` |
 
 ## 本文不写的内容
 

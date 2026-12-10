@@ -59,11 +59,13 @@ res_app = typer.Typer(
     help="List or export benchmark results.", invoke_without_command=True
 )
 env_app = typer.Typer(help="Manage machines and containers that can run tests.")
+hbmm_app = typer.Typer(help="Manage the HBM monitor.")
 app.add_typer(vllm_app, name="vllm")
 app.add_typer(serve_app, name="serve")
 app.add_typer(bench_app, name="bench")
 app.add_typer(res_app, name="res")
 app.add_typer(env_app, name="env")
+app.add_typer(hbmm_app, name="hbmm")
 
 ExecEnvOption = Annotated[
     str | None,
@@ -122,6 +124,18 @@ def _config(ctx: typer.Context) -> Config:
 
 def _repository(config: Config) -> ResultRepository:
     return ResultRepository(config.home / "lmcat.db")
+
+
+@hbmm_app.command("start")
+def hbmm_start() -> None:
+    """Start the HBM monitor. Placeholder."""
+    typer.echo("lmcat hbmm start is not implemented yet.")
+
+
+@hbmm_app.command("stop")
+def hbmm_stop() -> None:
+    """Stop the HBM monitor. Placeholder."""
+    typer.echo("lmcat hbmm stop is not implemented yet.")
 
 
 @app.command("init")

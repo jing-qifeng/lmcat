@@ -122,9 +122,6 @@ def load_config(path):
             "transport": transport,
             "agent_group": str(item.get("agent_group") or ""),
         })
-    if not machines:
-        raise ValueError("至少需要配置一台机器")
-
     return {
         "server": {
             "bind": str(srv.get("bind", "127.0.0.1")),
@@ -804,8 +801,21 @@ class App:
             if m["name"] == selected_name:
                 selected = m
                 break
-        if selected is None:
+        if selected is None and machines:
             selected = machines[0]
+        if selected is None:
+            return {
+                "now": now,
+                "started_at": self.started_at,
+                "demo": self.demo,
+                "refresh_seconds": interval,
+                "history_minutes": history_minutes,
+                "retention_days": cfg["collector"]["retention_days"],
+                "agent_port": cfg["agent"]["port"],
+                "today": time.strftime("%Y-%m-%d", time.localtime(now)),
+                "machines": [],
+                "selected": None,
+            }
 
         latest = self.store.latest(selected["name"])
         run = self.store.latest_run(selected["name"])

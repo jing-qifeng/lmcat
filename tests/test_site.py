@@ -2,13 +2,14 @@
 
 from fastapi.testclient import TestClient
 
-from lmcat.site.app import create_app, repo_root
+from lmcat.hbmm import example_config
+from lmcat.site.app import create_app
 
 
 def test_demo_site_serves_hbm_and_results(tmp_path):
     app = create_app(
         demo=True,
-        hbm_config=repo_root() / "services" / "hbm_monitor" / "config.example.yaml",
+        hbm_config=example_config(),
         hbm_db=tmp_path / "hbm.db",
         results_db=tmp_path / "lmcat.db",
         seed_hours=1,
@@ -55,8 +56,34 @@ def test_demo_site_serves_hbm_and_results(tmp_path):
         assert 'id="add-machine"' not in hbm.text
 
 
+def test_site_starts_before_any_machine_is_added(tmp_path):
+    from lmcat.hbmm import ensure_runtime
+
+    config, db = ensure_runtime(tmp_path)
+    app = create_app(
+        demo=False,
+        mock_results=False,
+        hbm_config=config,
+        hbm_db=db,
+        results_db=tmp_path / "lmcat.db",
+    )
+    with TestClient(app) as client:
+        state = client.get("/api/state")
+        assert state.status_code == 200
+        body = state.json()
+        assert body["machines"] == []
+        assert body["selected"] is None
+        created = client.post(
+            "/api/machines",
+            json={"name": "hwb1", "ip": "192.168.0.8", "user": "jqf"},
+        )
+        assert created.status_code == 201
+        names = [item["name"] for item in client.get("/api/state").json()["machines"]]
+        assert names == ["hwb1"]
+
+
 def test_add_machine_keeps_the_rest_of_the_config(tmp_path):
-    source = repo_root() / "services" / "hbm_monitor" / "config.example.yaml"
+    source = example_config()
     config = tmp_path / "config.yaml"
     original = source.read_text(encoding="utf-8")
     config.write_text(original, encoding="utf-8")
