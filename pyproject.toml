@@ -19,7 +19,6 @@ dependencies = [
 
 [project.scripts]
 lmcat = "lmcat.cli:main"
-lmcat-web = "lmcat.site.__main__:main"
 
 [dependency-groups]
 dev = [

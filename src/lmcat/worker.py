@@ -137,7 +137,7 @@ def run_serve_worker(config_path: Path, *, once: bool, now: bool = False) -> int
         config = load_config(config_path)
         if not once:
             web = WebServer(
-                config.home / "lmcat.db",
+                config.home,
                 host=config.serve.web_host,
                 port=config.serve.web_port,
             )

@@ -12,7 +12,7 @@ def test_scheduler_worker_stops_web_server_after_shutdown(monkeypatch, tmp_path:
     events: list[str] = []
 
     class FakeWebServer:
-        def __init__(self, _database_path, *, host: str, port: int):
+        def __init__(self, _home, *, host: str, port: int):
             assert host == "0.0.0.0"
             assert port == 8999
 
@@ -46,7 +46,7 @@ def test_now_worker_runs_cycle_then_continues_scheduler(monkeypatch, tmp_path: P
     events: list[str] = []
 
     class FakeWebServer:
-        def __init__(self, _database_path, *, host: str, port: int):
+        def __init__(self, _home, *, host: str, port: int):
             pass
 
         def start(self):
@@ -89,7 +89,7 @@ def test_now_worker_continues_scheduler_after_immediate_cycle_failure(
     events: list[str] = []
 
     class FakeWebServer:
-        def __init__(self, _database_path, *, host: str, port: int):
+        def __init__(self, _home, *, host: str, port: int):
             pass
 
         def start(self):

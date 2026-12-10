@@ -33,6 +33,31 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def hbm_service_dir() -> Path:
+    """Return the HBM monitor directory shipped in this checkout."""
+    return repo_root() / "services" / "hbm_monitor"
+
+
+def resolve_hbm_config() -> Path:
+    """Prefer the operator's HBM config, otherwise the example file."""
+    local = hbm_service_dir() / "config.yaml"
+    return local if local.is_file() else hbm_service_dir() / "config.example.yaml"
+
+
+def serve_site_app(home: Path) -> FastAPI:
+    """Build the site served by ``lmcat serve`` on its single web port.
+
+    Results come from the runtime database. HBM samples are real, not seeded.
+    """
+    return create_app(
+        demo=False,
+        mock_results=False,
+        hbm_config=resolve_hbm_config(),
+        hbm_db=hbm_service_dir() / "data" / "hbm.db",
+        results_db=home / "lmcat.db",
+    )
+
+
 def _load_hbm(service_dir: Path):
     if str(service_dir) not in sys.path:
         sys.path.insert(0, str(service_dir))

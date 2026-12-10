@@ -203,13 +203,13 @@ def _print_serve_status(ctx: typer.Context) -> None:
 
 @app.command("status")
 def status(ctx: typer.Context) -> None:
-    """Show daily scheduler and dashboard health."""
+    """Show daily scheduler and site health."""
     _print_serve_status(ctx)
 
 
 @serve_app.command("status")
 def serve_status(ctx: typer.Context) -> None:
-    """Show scheduler, daily-cycle, and dashboard state."""
+    """Show scheduler, daily-cycle, and site state."""
     _print_serve_status(ctx)
 
 
@@ -226,7 +226,7 @@ def serve_stop(ctx: typer.Context) -> None:
         return
     typer.echo("lmcat serve stop triggered successfully.")
     if status.cycle_active:
-        typer.echo("The current daily cycle will finish before the dashboard stops.")
+        typer.echo("The current daily cycle will finish before the site stops.")
     typer.echo("Check progress with: lmcat serve status")
 
 

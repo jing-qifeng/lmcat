@@ -1,75 +1,39 @@
-import asyncio
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import httpx
 import pytest
+from fastapi import FastAPI
 
-from lmcat.results import BenchmarkMetrics, ResultRepository, RunStart
-from lmcat.web import WebServer, WebServerError, create_app, web_health_url
-
-
-def _get(app, path: str, *, params: dict[str, str] | None = None) -> httpx.Response:
-    async def request() -> httpx.Response:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://testserver"
-        ) as client:
-            return await client.get(path, params=params)
-
-    return asyncio.run(request())
+from lmcat.config import initialize_home, load_config
+from lmcat.site.app import resolve_hbm_config, serve_site_app
+from lmcat.web import WebServer, WebServerError, web_health_url
 
 
-def _repository_with_run(path: Path) -> ResultRepository:
-    repository = ResultRepository(path)
-    run_id = repository.start_run(
-        RunStart(
-            benchmark="multi-round-qa",
-            model="Qwen3-32B",
-            base_url="http://127.0.0.1:8055/v1",
-            parameters={"qps": 0.5},
-            config_path="/tmp/config.yaml",
-            source_commit="abc123",
-        ),
-        csv_path="/tmp/result.csv",
-        log_path="/tmp/result.log",
-    )
-    repository.finish_run(
-        run_id,
-        BenchmarkMetrics(
-            total_requests=20,
-            actual_qps=0.49,
-            input_tokens_per_second=1000.0,
-            output_tokens_per_second=500.0,
-            average_generation_throughput=25.0,
-            average_ttft=0.12,
-        ),
-    )
-    return repository
+def test_serve_site_reads_live_results(monkeypatch, tmp_path: Path):
+    captured: dict[str, object] = {}
+
+    def fake_create_app(**kwargs):
+        captured.update(kwargs)
+        return FastAPI()
+
+    monkeypatch.setattr("lmcat.site.app.create_app", fake_create_app)
+
+    assert serve_site_app(tmp_path) is not None
+    assert captured["demo"] is False
+    assert captured["mock_results"] is False
+    assert captured["results_db"] == tmp_path / "lmcat.db"
+    assert captured["hbm_config"] == resolve_hbm_config()
+    assert captured["hbm_db"] == resolve_hbm_config().parent / "data" / "hbm.db"
 
 
-def test_dashboard_api_returns_filtered_summary_rows(tmp_path: Path):
-    _repository_with_run(tmp_path / "lmcat.db")
-    app = create_app(tmp_path / "lmcat.db")
+def test_embedded_server_uses_the_serve_site(monkeypatch, tmp_path: Path):
+    sentinel = FastAPI()
+    monkeypatch.setattr("lmcat.site.app.serve_site_app", lambda home: sentinel)
 
-    response = _get(app, "/api/runs", params={"model": "Qwen3-32B"})
+    server = WebServer(tmp_path, host="127.0.0.1", port=9)
 
-    assert response.status_code == 200
-    assert response.json()["rows"][0]["model"] == "Qwen3-32B"
-    assert response.json()["rows"][0]["actual_qps"] == 0.49
-
-
-def test_dashboard_health_and_page_are_available(tmp_path: Path):
-    _repository_with_run(tmp_path / "lmcat.db")
-    app = create_app(tmp_path / "lmcat.db")
-
-    assert _get(app, "/healthz").json() == {"status": "ok"}
-    response = _get(app, "/")
-    assert response.status_code == 200
-    assert "Benchmark results" in response.text
-    assert "QPS overview" in response.text
-    assert "TTFT overview" in response.text
+    assert server.server.config.app is sentinel
 
 
 def test_web_health_url_wraps_ipv6_hosts():
@@ -89,7 +53,22 @@ def test_web_server_rejects_an_occupied_healthy_port(tmp_path: Path):
     thread = threading.Thread(target=listener.serve_forever)
     thread.start()
     port = listener.server_address[1]
-    server = WebServer(tmp_path / "lmcat.db", host="127.0.0.1", port=port)
+    config_path = initialize_home(tmp_path)
+    text = config_path.read_text(encoding="utf-8")
+    config_path.write_text(
+        text.replace("web_host: 0.0.0.0", "web_host: 127.0.0.1").replace(
+            "web_port: 8999", f"web_port: {port}"
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    app = FastAPI()
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, str]:
+        return {"status": "ok"}
+
+    server = WebServer(config.home, host=config.serve.web_host, port=port, app=app)
     try:
         with pytest.raises(WebServerError, match="exited before becoming healthy"):
             server.start(timeout=1)
