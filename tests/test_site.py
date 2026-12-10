@@ -32,7 +32,13 @@ def test_demo_site_serves_hbm_and_results(tmp_path):
         body = state.json()
         assert body["demo"] is True
         assert len(body["machines"]) == 4
+        assert body["machines"][0]["cards_total"] == 8
+        assert body["machines"][0]["chips_total"] == 16
         assert body["selected"]["chips"]
+        assert {chip["total_mb"] for chip in body["selected"]["chips"]} == {65536}
+        script = client.get("/hbm/app.js").text
+        assert "每芯片" in script
+        assert "grid-template-columns: repeat(" in script
 
         runs = client.get("/api/runs", params={"full": True})
         assert runs.status_code == 200

@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS samples (
     hbm_bw    INTEGER,
     temp      INTEGER,
     procs     INTEGER,
+    model     TEXT,
     PRIMARY KEY (ts, machine, chip)
 );
 CREATE INDEX IF NOT EXISTS idx_samples_machine_ts ON samples(machine, ts);
@@ -396,6 +397,9 @@ class Store:
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(samples)")}
+            if "model" not in columns:
+                conn.execute("ALTER TABLE samples ADD COLUMN model TEXT")
             conn.commit()
         finally:
             conn.close()
@@ -426,13 +430,15 @@ class Store:
             rows = [
                 (ts, machine, c["slot"], c.get("card"), c.get("dev"),
                  c.get("used_mb"), c.get("total_mb"), c.get("pct"),
-                 c.get("aicore"), c.get("hbm_bw"), c.get("temp"), c.get("procs"))
+                 c.get("aicore"), c.get("hbm_bw"), c.get("temp"), c.get("procs"),
+                 c.get("model"))
                 for c in chips
             ]
             if rows:
                 conn.executemany(
                     "INSERT OR REPLACE INTO samples(ts, machine, chip, card, dev, used_mb, "
-                    "total_mb, pct, aicore, hbm_bw, temp, procs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "total_mb, pct, aicore, hbm_bw, temp, procs, model) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     rows,
                 )
 
@@ -444,7 +450,7 @@ class Store:
             if ts is None:
                 return None
             chips = [dict(r) for r in conn.execute(
-                "SELECT chip, card, dev, used_mb, total_mb, pct, aicore, hbm_bw, temp, procs "
+                "SELECT chip, card, dev, used_mb, total_mb, pct, aicore, hbm_bw, temp, procs, model "
                 "FROM samples WHERE machine=? AND ts=? ORDER BY chip", (machine, ts)).fetchall()]
         return {"ts": ts, "chips": chips}
 
@@ -776,6 +782,7 @@ class App:
             "method": (run["method"] if run else None),
             "method_label": METHOD_LABELS.get(run["method"], run["method"]) if run else None,
             "chips_total": len(chips) if chips else (run["chips_total"] if run else 0),
+            "cards_total": len({c["card"] for c in chips if c.get("card") is not None}),
             "chips_ok": sum(1 for c in chips if c["pct"] is not None),
             "used_mb": used,
             "total_mb": total,
@@ -1038,7 +1045,7 @@ def seed_demo(store, cfg, hours=24):
     interval = cfg["collector"]["interval_seconds"]
     start = (now // interval) * interval - int(hours * 3600)
     ts_list = list(range(start, now, interval))
-    print("[demo] 预生成 %d 分钟 × %d 台 × 16 卡的演示历史数据…" % (len(ts_list), len(machines)),
+    print("[demo] 预生成 %d 分钟 × %d 台的演示历史数据…" % (len(ts_list), len(machines)),
           flush=True)
     for idx, machine in enumerate(machines):
         with store._conn() as conn:

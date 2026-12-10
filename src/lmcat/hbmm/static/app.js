@@ -55,6 +55,30 @@ function totalChips(machines) {
   return machines.reduce((sum, m) => sum + (m.chips_total || 0), 0);
 }
 
+function totalCards(machines) {
+  return machines.reduce((sum, m) => sum + (m.cards_total || 0), 0);
+}
+
+function hbmText(chips) {
+  const groups = new Map();
+  for (const chip of chips) {
+    const key = chip.card == null ? -1 : chip.card;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(chip);
+  }
+  const cards = [...groups.values()];
+  if (!cards.length) return '';
+  const perCard = cards.map((list) => list.length);
+  const sizes = [...new Set(chips.map((chip) => chip.total_mb).filter((mb) => mb > 0))]
+    .map((mb) => Math.round(mb / 1024));
+  const sameCount = perCard.every((count) => count === perCard[0]);
+  let text = `${cards.length} 张卡`;
+  text += sameCount ? ` · 每卡 ${perCard[0]} 芯片` : ` · ${chips.length} 芯片`;
+  if (sizes.length === 1) text += ` · 每芯片 ${sizes[0]} GB`;
+  else if (sizes.length) text += ` · 每芯片 ${sizes.join('/')} GB`;
+  return text;
+}
+
 function render(data) {
   const sel = data.selected;
   if (!sel) {
@@ -77,7 +101,8 @@ function render(data) {
     return;
   }
   el('subtitle').textContent =
-    `Ascend · ${data.machines.length} 台 · ${totalChips(data.machines)} 卡 · 每 ${data.refresh_seconds}s 采集`
+    `Ascend · ${data.machines.length} 台 · ${totalCards(data.machines)} 张卡`
+    + ` · ${totalChips(data.machines)} 芯片 · 每 ${data.refresh_seconds}s 采集`
     + (data.demo ? ' · 演示数据' : '');
 
   renderMachines(data.machines, sel.name);
@@ -152,7 +177,7 @@ function renderStats(sel) {
         .filter(Boolean).join(' · ') || '—' },
     { k: '最热卡', v: hot ? nf1(hot.pct) + '%' : '—', cls: hot ? 'hue' : '', hue: hueFor(hot ? hot.pct : null),
       sub: hot ? `NPU ${hot.card} · Chip ${hot.dev}` : '—' },
-    { k: '空载卡 (<5%)', v: String(idle), cls: '', hue: 210, sub: `共 ${chips.length} 张卡` },
+    { k: '空载芯片 (<5%)', v: String(idle), cls: '', hue: 210, sub: hbmText(chips) || `共 ${chips.length} 芯片` },
     { k: '采集方式', v: methodLabel(sel.method), cls: '', hue: null,
       sub: sel.last_ts ? `最后 ${timeOf(sel.last_ts)}` : '—' },
   ];
@@ -212,13 +237,15 @@ function renderChips(sel) {
       const usedGb = list.reduce((s, c) => s + (c.used_mb || 0), 0) / 1024;
       const totalGb = list.reduce((s, c) => s + (c.total_mb || 0), 0) / 1024;
       const avg = list.reduce((s, c) => s + (c.pct ?? 0), 0) / list.length;
+      const model = (list.find((chip) => chip.model) || {}).model;
+      const columns = Math.max(list.length, 1);
       return `
         <div class="card-block">
           <div class="card-head">
             <span class="card-name">NPU ${card}</span>
-            <span class="card-meta">${usedGb.toFixed(1)} / ${totalGb.toFixed(1)} GB · 均 ${nf1(avg)}%</span>
+            <span class="card-meta">${model ? `${esc(model)} · ` : ''}${usedGb.toFixed(1)} / ${totalGb.toFixed(1)} GB · 均 ${nf1(avg)}%</span>
           </div>
-          <div class="chip-row">${list.map(chipTile).join('')}</div>
+          <div class="chip-row" style="grid-template-columns: repeat(${columns}, minmax(0, 1fr))">${list.map(chipTile).join('')}</div>
         </div>`;
     });
   box.innerHTML = blocks.join('');
