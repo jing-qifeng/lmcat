@@ -11,6 +11,8 @@ from pathlib import Path
 
 from lmcat.benchmark import BenchmarkError, create_runner
 from lmcat.config import ConfigError, load_config
+from lmcat.execenv import ExecEnvError, resolve_exec_env
+from lmcat.executor import ExecError
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
 from lmcat.serve_process import ServeProcessManager
@@ -23,6 +25,7 @@ def benchmark_worker_command(
     mode: str,
     benchmark: str | None = None,
     duration: int | None = None,
+    exec_env: str | None = None,
 ) -> list[str]:
     command = [
         sys.executable,
@@ -38,6 +41,8 @@ def benchmark_worker_command(
         command.extend(["--benchmark", benchmark])
     if duration is not None:
         command.extend(["--duration", str(duration)])
+    if exec_env is not None:
+        command.extend(["--exec-env", exec_env])
     return command
 
 
@@ -65,9 +70,11 @@ def run_benchmark_worker(
     mode: str,
     benchmark: str | None,
     duration: int | None = None,
+    exec_env: str | None = None,
 ) -> int:
     try:
         config = load_config(config_path)
+        env = resolve_exec_env(config.home, exec_env, require_enabled=True)
         if benchmark is not None:
             config = replace(
                 config, benchmark=replace(config.benchmark, kind=benchmark)
@@ -76,21 +83,31 @@ def run_benchmark_worker(
             config = replace(config, benchmark=replace(config.benchmark, time=duration))
         if mode == "busy":
             config = replace(config, benchmark=replace(config.benchmark, time=None))
-            vllm = VLLMProcessManager(config.home)
-            status = vllm.status(config.vllm)
-            if not status.endpoint_ready:
-                if status.process_alive:
-                    vllm.wait_until_ready(
-                        config.vllm, timeout=config.vllm.startup_timeout
-                    )
-                else:
-                    vllm.start(config.vllm, wait=True)
+            if env.kind == "local":
+                vllm = VLLMProcessManager(config.home)
+                status = vllm.status(config.vllm)
+                if not status.endpoint_ready:
+                    if status.process_alive:
+                        vllm.wait_until_ready(
+                            config.vllm, timeout=config.vllm.startup_timeout
+                        )
+                    else:
+                        vllm.start(config.vllm, wait=True)
         repository = ResultRepository(config.home / "lmcat.db")
         create_runner(config, repository).run(
-            record=mode != "busy", managed_session=True
+            record=mode != "busy",
+            managed_session=True,
+            exec_env=env,
         )
         return 0
-    except (BenchmarkError, ConfigError, ProcessError, RuntimeError) as exc:
+    except (
+        BenchmarkError,
+        ConfigError,
+        ExecEnvError,
+        ExecError,
+        ProcessError,
+        RuntimeError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr, flush=True)
         return 1
 
@@ -165,6 +182,7 @@ def main() -> None:
     benchmark_parser.add_argument("--mode", choices=("finite", "busy"), required=True)
     benchmark_parser.add_argument("--benchmark")
     benchmark_parser.add_argument("--duration", type=int)
+    benchmark_parser.add_argument("--exec-env")
     serve_parser = subparsers.add_parser("serve")
     serve_parser.add_argument("--config", type=Path, required=True)
     serve_mode = serve_parser.add_mutually_exclusive_group()
@@ -177,6 +195,7 @@ def main() -> None:
             mode=args.mode,
             benchmark=args.benchmark,
             duration=args.duration,
+            exec_env=args.exec_env,
         )
     else:
         code = run_serve_worker(args.config, once=args.once, now=args.now)

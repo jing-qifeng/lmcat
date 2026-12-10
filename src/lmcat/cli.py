@@ -12,15 +12,24 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from lmcat.bench_process import BenchmarkProcessError, BenchmarkProcessManager
+from lmcat.bench_process import BenchmarkProcessError
 from lmcat.benchmark import BenchmarkError, create_runner, print_metrics
 from lmcat.config import Config, ConfigError, initialize_home, load_config
+from lmcat.execenv import (
+    ExecEnvError,
+    add_exec_env,
+    list_exec_envs,
+    probe_exec_env,
+    remove_exec_env,
+    show_exec_env,
+)
 from lmcat.paths import get_home
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
+from lmcat.runs import list_tests, read_test_log, start_test, stop_test, test_log_path
 from lmcat.serve_process import ServeProcessError, ServeProcessManager
 from lmcat.web import web_is_healthy
-from lmcat.worker import benchmark_worker_command, serve_worker_command
+from lmcat.worker import serve_worker_command
 
 app = typer.Typer(
     name="lmcat",
@@ -38,13 +47,25 @@ bench_app = typer.Typer(
 res_app = typer.Typer(
     help="List or export benchmark results.", invoke_without_command=True
 )
+env_app = typer.Typer(help="Manage machines and containers that can run tests.")
 app.add_typer(vllm_app, name="vllm")
 app.add_typer(serve_app, name="serve")
 app.add_typer(bench_app, name="bench")
 app.add_typer(res_app, name="res")
+app.add_typer(env_app, name="env")
+
+ExecEnvOption = Annotated[
+    str | None,
+    typer.Option(
+        "--exec-env",
+        help="Environment ref or alias. Defaults to local.",
+    ),
+]
 
 # Keep the summary table useful even when output is captured without a real TTY.
-console = Console(width=160)
+# Height is set too: Rich ignores an explicit width on a dumb terminal unless both
+# dimensions are fixed.
+console = Console(width=160, height=48)
 
 RESULT_COLUMN_HEADINGS = {
     "actual_qps": "actual_qps (req/s)",
@@ -393,25 +414,37 @@ def _run_benchmark(config: Config) -> None:
 
 
 def _start_managed_benchmark(
-    config: Config, *, mode: str, benchmark: str | None = None
+    config: Config,
+    *,
+    mode: str,
+    benchmark: str | None = None,
+    exec_env: str | None = None,
 ) -> None:
-    manager = BenchmarkProcessManager(config.home)
-    command = benchmark_worker_command(config.path, mode=mode, benchmark=benchmark)
     try:
-        state = manager.start(command, mode=mode)
-    except BenchmarkProcessError as exc:
+        state = start_test(
+            config, mode=mode, benchmark=benchmark, exec_env=exec_env
+        )
+    except (BenchmarkProcessError, ExecEnvError) as exc:
         _fail(str(exc), code=1)
+    environment = getattr(state, "exec_env", None) or "local"
     typer.echo("Benchmark launch triggered successfully.")
     typer.echo(f"PID: {state.pid}")
+    typer.echo(f"Environment: {environment}")
     typer.echo("Stop it with:")
-    typer.echo("  lmcat bench stop")
+    if environment == "local":
+        typer.echo("  lmcat bench stop")
+    else:
+        typer.echo(f"  lmcat bench stop --exec-env {environment}")
 
 
 @bench_app.callback()
-def bench_default(ctx: typer.Context) -> None:
+def bench_default(
+    ctx: typer.Context,
+    exec_env: ExecEnvOption = None,
+) -> None:
     """Start one configured benchmark in the background."""
     if ctx.invoked_subcommand is None:
-        _start_managed_benchmark(_config(ctx), mode="finite")
+        _start_managed_benchmark(_config(ctx), mode="finite", exec_env=exec_env)
 
 
 @bench_app.command("run")
@@ -423,21 +456,87 @@ def bench_run(
             help="Runner name; defaults to benchmark.kind from config.yaml."
         ),
     ] = None,
+    exec_env: ExecEnvOption = None,
 ) -> None:
     """Compatibility alias for starting one background benchmark."""
     config = _config(ctx)
-    _start_managed_benchmark(config, mode="finite", benchmark=benchmark)
+    _start_managed_benchmark(
+        config, mode="finite", benchmark=benchmark, exec_env=exec_env
+    )
 
 
 @bench_app.command("stop")
-def bench_stop(ctx: typer.Context) -> None:
-    """Stop the single managed benchmark task, if present."""
+def bench_stop(
+    ctx: typer.Context,
+    exec_env: ExecEnvOption = None,
+) -> None:
+    """Stop the managed benchmark on one environment."""
     config = _config(ctx)
     try:
-        BenchmarkProcessManager(config.home).stop()
-    except BenchmarkProcessError as exc:
+        stop_test(config.home, exec_env=exec_env)
+    except (BenchmarkProcessError, ExecEnvError) as exc:
         _fail(str(exc), code=1)
     typer.echo("Benchmark stopped")
+
+
+@bench_app.command("status")
+def bench_status(ctx: typer.Context) -> None:
+    """Show managed benchmarks and whether their supervisor is alive."""
+    config = _config(ctx)
+    try:
+        rows = list_tests(config.home)
+    except BenchmarkProcessError as exc:
+        _fail(str(exc), code=1)
+    if not rows:
+        typer.echo("No managed benchmarks.")
+        return
+    table = Table(title="Managed benchmarks")
+    for heading in ("Environment", "State", "PID", "Mode", "Started at"):
+        table.add_column(heading)
+    for row in rows:
+        table.add_row(
+            row.exec_env,
+            row.state,
+            str(row.pid) if row.pid is not None else "-",
+            row.mode or "-",
+            row.started_at or "-",
+        )
+    console.print(table)
+
+
+@bench_app.command("logs")
+def bench_logs(
+    ctx: typer.Context,
+    lines: Annotated[
+        int, typer.Option("--lines", "-n", min=1, help="Number of recent lines.")
+    ] = 100,
+    follow: Annotated[
+        bool, typer.Option("--follow", "-f", help="Keep printing appended log lines.")
+    ] = False,
+    exec_env: ExecEnvOption = None,
+) -> None:
+    """Print the log of one managed benchmark."""
+    config = _config(ctx)
+    try:
+        typer.echo(read_test_log(config.home, exec_env=exec_env, lines=lines), nl=False)
+        log_path = test_log_path(config.home, exec_env=exec_env)
+    except (BenchmarkProcessError, ExecEnvError) as exc:
+        _fail(str(exc), code=1)
+    if not follow:
+        return
+    try:
+        with log_path.open(encoding="utf-8", errors="replace") as stream:
+            stream.seek(0, 2)
+            while True:
+                line = stream.readline()
+                if line:
+                    typer.echo(line, nl=False)
+                else:
+                    time.sleep(0.25)
+    except FileNotFoundError:
+        _fail(f"log file does not exist: {log_path}", code=1)
+    except KeyboardInterrupt:
+        return
 
 
 @vllm_app.command("busy")
@@ -537,6 +636,121 @@ def res_csv(
     except (OSError, RuntimeError) as exc:
         _fail(str(exc), code=1)
     typer.echo(f"Exported {path}")
+
+
+def _print_exec_env(env) -> None:
+    table = Table(title=env.ref, show_header=False)
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    table.add_row("Kind", env.kind)
+    table.add_row("User", env.user)
+    table.add_row("Host", env.host)
+    table.add_row("Container", env.container or "-")
+    table.add_row("Alias", env.alias or "-")
+    table.add_row("SSH port", str(env.ssh_port))
+    table.add_row("Enabled", "yes" if env.enabled else "no")
+    table.add_row("Note", env.note or "-")
+    console.print(table)
+
+
+@env_app.command("list")
+def env_list(ctx: typer.Context) -> None:
+    """List local plus every registered execution environment."""
+    config = _config(ctx)
+    try:
+        envs = list_exec_envs(config.home)
+    except ExecEnvError as exc:
+        _fail(str(exc), code=1)
+    table = Table(title="Execution environments")
+    for heading in ("Ref", "Kind", "Alias", "SSH port", "Enabled", "Note"):
+        table.add_column(heading)
+    for env in envs:
+        table.add_row(
+            env.ref,
+            env.kind,
+            env.alias or "-",
+            "-" if env.kind == "local" else str(env.ssh_port),
+            "yes" if env.enabled else "no",
+            env.note or "-",
+        )
+    console.print(table)
+
+
+@env_app.command("add")
+def env_add(
+    ctx: typer.Context,
+    spec: Annotated[
+        str,
+        typer.Argument(help="user@host or user@host:container."),
+    ],
+    alias: Annotated[
+        str | None,
+        typer.Option("--alias", help="Short name used in place of the ref."),
+    ] = None,
+    ssh_port: Annotated[
+        int,
+        typer.Option("--ssh-port", min=1, max=65535, help="SSH port on the host."),
+    ] = 22,
+    note: Annotated[
+        str,
+        typer.Option("--note", help="Short note stored with the environment."),
+    ] = "",
+) -> None:
+    """Register a physical machine or a container on that machine."""
+    config = _config(ctx)
+    try:
+        env = add_exec_env(
+            config.home, spec, alias=alias, ssh_port=ssh_port, note=note
+        )
+    except ExecEnvError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Added {env.kind} {env.ref}")
+    if env.alias:
+        typer.echo(f"Alias: {env.alias}")
+
+
+@env_app.command("remove")
+def env_remove(
+    ctx: typer.Context,
+    ref: Annotated[str, typer.Argument(help="Environment ref or alias.")],
+) -> None:
+    """Unregister an environment. The local environment cannot be removed."""
+    config = _config(ctx)
+    try:
+        env = remove_exec_env(config.home, ref)
+    except ExecEnvError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Removed {env.ref}")
+
+
+@env_app.command("show")
+def env_show(
+    ctx: typer.Context,
+    ref: Annotated[str, typer.Argument(help="Environment ref or alias.")],
+) -> None:
+    """Show one execution environment."""
+    config = _config(ctx)
+    try:
+        env = show_exec_env(config.home, ref)
+    except ExecEnvError as exc:
+        _fail(str(exc), code=1)
+    _print_exec_env(env)
+
+
+@env_app.command("probe")
+def env_probe(
+    ctx: typer.Context,
+    ref: Annotated[str, typer.Argument(help="Environment ref or alias.")],
+) -> None:
+    """Check that an environment can run a command."""
+    config = _config(ctx)
+    try:
+        result = probe_exec_env(config.home, ref)
+    except ExecEnvError as exc:
+        _fail(str(exc), code=1)
+    if not result.ok:
+        _fail(f"{result.ref}: {result.detail}", code=1)
+    typer.echo(f"{result.ref}: {result.detail}")
 
 
 def main() -> None:

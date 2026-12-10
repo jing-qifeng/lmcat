@@ -6,12 +6,15 @@ import json
 import os
 import subprocess
 import time
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from lmcat.execenv import env_slug
+from lmcat.executor import ExecError, stop_published
 from lmcat.paths import ensure_home
 from lmcat.process import (
     _process_exists,
@@ -38,6 +41,18 @@ class BenchmarkProcessState:
     start_marker: str
     command: list[str]
     mode: str
+    exec_env: str = "local"
+
+
+@dataclass(frozen=True)
+class ManagedBenchmark:
+    """One benchmark lmcat still has a state file for."""
+
+    exec_env: str
+    state: str
+    pid: int | None
+    mode: str | None
+    started_at: str | None
 
 
 @contextmanager
@@ -79,11 +94,28 @@ class BenchmarkProcessManager:
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
+    def state_file(self, exec_env: str | None = None) -> Path:
+        """Return the state file for one environment. ``local`` stays at bench.json."""
+        ref = exec_env or "local"
+        if ref == "local":
+            return self.state_path
+        return self.home / "run" / "tests" / f"{env_slug(ref)}.json"
+
+    def log_file(self, exec_env: str | None = None) -> Path:
+        """Return the supervisor log for one environment."""
+        ref = exec_env or "local"
+        if ref == "local":
+            return self.log_path
+        return self.home / "logs" / f"bench-{env_slug(ref)}.log"
+
     def _read_state(self) -> BenchmarkProcessState | None:
-        if not self.state_path.is_file():
+        return self._load(self.state_path)
+
+    def _load(self, path: Path) -> BenchmarkProcessState | None:
+        if not path.is_file():
             return None
         try:
-            value = json.loads(self.state_path.read_text(encoding="utf-8"))
+            value = json.loads(path.read_text(encoding="utf-8"))
             return BenchmarkProcessState(
                 pid=int(value["pid"]),
                 session_id=int(value["session_id"]),
@@ -91,19 +123,21 @@ class BenchmarkProcessManager:
                 start_marker=str(value["start_marker"]),
                 command=[str(item) for item in value["command"]],
                 mode=str(value["mode"]),
+                exec_env=str(value.get("exec_env", "local")),
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise BenchmarkProcessError(
-                f"invalid benchmark state file: {self.state_path}"
+                f"invalid benchmark state file: {path}"
             ) from exc
 
-    def _write_state(self, state: BenchmarkProcessState) -> None:
-        temporary = self.state_path.with_suffix(".json.tmp")
+    def _write_state(self, state: BenchmarkProcessState, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".json.tmp")
         temporary.write_text(
             json.dumps(asdict(state), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        temporary.replace(self.state_path)
+        temporary.replace(path)
 
     @staticmethod
     def _alive(state: BenchmarkProcessState) -> bool:
@@ -114,13 +148,7 @@ class BenchmarkProcessManager:
 
     def is_running(self) -> bool:
         state = self._read_state()
-        return bool(
-            state
-            and (
-                self._alive(state)
-                or process_group_belongs_to_session(state.pid, state.session_id)
-            )
-        )
+        return bool(state and self._resident(state))
 
     def start(
         self,
@@ -128,30 +156,40 @@ class BenchmarkProcessManager:
         *,
         mode: str,
         allow_during_daily: bool = False,
+        exec_env: str | None = None,
     ) -> BenchmarkProcessState:
         if mode not in {"finite", "busy"}:
             raise BenchmarkProcessError(f"unsupported benchmark mode: {mode}")
+        ref = exec_env or "local"
+        state_path = self.state_file(ref)
+        log_path = self.log_file(ref)
         with self.lifecycle_lock():
+            # The daily lock guards the local NPU. A remote environment has its own.
             lock_context = (
                 _no_lock()
-                if allow_during_daily
+                if allow_during_daily or ref != "local"
                 else daily_test_lock(self.home, blocking=False)
             )
             with lock_context:
-                existing = self._read_state()
+                existing = self._load(state_path)
                 if existing is not None and (
                     self._alive(existing)
                     or process_group_belongs_to_session(
                         existing.pid, existing.session_id
                     )
                 ):
+                    if ref == "local":
+                        raise BenchmarkProcessError(
+                            f"benchmark is already running with PID {existing.pid}"
+                        )
                     raise BenchmarkProcessError(
-                        f"benchmark is already running with PID {existing.pid}"
+                        f"benchmark is already running on {ref} with PID {existing.pid}"
                     )
-                self.state_path.unlink(missing_ok=True)
-                self.log_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.parent.mkdir(parents=True, exist_ok=True)
+                state_path.unlink(missing_ok=True)
+                log_path.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    with self.log_path.open("a", encoding="utf-8") as log:
+                    with log_path.open("a", encoding="utf-8") as log:
                         process = subprocess.Popen(
                             command,
                             stdin=subprocess.DEVNULL,
@@ -177,9 +215,10 @@ class BenchmarkProcessManager:
                     start_marker=marker,
                     command=list(command),
                     mode=mode,
+                    exec_env=ref,
                 )
                 try:
-                    self._write_state(state)
+                    self._write_state(state, state_path)
                 except OSError as exc:
                     _terminate_group(
                         process.pid, state.session_id, timeout=1, force=True
@@ -189,24 +228,67 @@ class BenchmarkProcessManager:
                     ) from exc
                 return state
 
-    def stop(self, *, timeout: float = 5) -> None:
+    def stop(self, *, timeout: float = 5, exec_env: str | None = None) -> None:
+        ref = exec_env or "local"
+        state_path = self.state_file(ref)
+        remote_error: ExecError | None = None
         with self.lifecycle_lock():
-            state = self._read_state()
-            if state is None:
-                return
-            if not (
-                self._alive(state)
-                or process_group_belongs_to_session(state.pid, state.session_id)
-            ):
-                self.state_path.unlink(missing_ok=True)
-                return
-            if not _terminate_group(
-                state.pid, state.session_id, timeout=timeout, force=True
-            ):
-                raise BenchmarkProcessError(
-                    f"benchmark process group {state.pid} did not stop"
+            if ref != "local":
+                try:
+                    stop_published(self.home, ref, timeout=timeout)
+                except ExecError as exc:
+                    remote_error = exc
+            state = self._load(state_path)
+            if state is not None and self._resident(state):
+                stopped = _terminate_group(
+                    state.pid, state.session_id, timeout=timeout, force=True
                 )
-            self.state_path.unlink(missing_ok=True)
+                if not stopped:
+                    raise BenchmarkProcessError(
+                        f"benchmark process group {state.pid} did not stop"
+                    )
+            state_path.unlink(missing_ok=True)
+            if remote_error is not None:
+                raise BenchmarkProcessError(str(remote_error)) from remote_error
+
+    def list_managed(self) -> list[ManagedBenchmark]:
+        """Return local and per-environment benchmark records."""
+        records: list[ManagedBenchmark] = []
+        local = self._read_state()
+        if local is not None:
+            records.append(self._describe(local))
+        directory = self.home / "run" / "tests"
+        if directory.is_dir():
+            for path in sorted(directory.glob("*.json")):
+                state = self._load(path)
+                if state is not None:
+                    records.append(self._describe(state))
+        return records
+
+    def read_logs(self, *, exec_env: str | None = None, lines: int = 100) -> str:
+        """Return the tail of one managed benchmark log."""
+        if lines < 1:
+            raise BenchmarkProcessError("line count must be at least 1")
+        path = self.log_file(exec_env)
+        if not path.is_file():
+            return ""
+        with path.open(encoding="utf-8", errors="replace") as stream:
+            return "".join(deque(stream, maxlen=lines))
+
+    def _resident(self, state: BenchmarkProcessState) -> bool:
+        return self._alive(state) or process_group_belongs_to_session(
+            state.pid, state.session_id
+        )
+
+    def _describe(self, state: BenchmarkProcessState) -> ManagedBenchmark:
+        alive = self._resident(state)
+        return ManagedBenchmark(
+            exec_env=state.exec_env,
+            state="running" if alive else "exited",
+            pid=state.pid,
+            mode=state.mode,
+            started_at=state.started_at,
+        )
 
     def wait(self, *, timeout: float | None = None) -> int:
         state = self._read_state()

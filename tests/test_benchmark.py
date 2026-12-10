@@ -16,6 +16,7 @@ from lmcat.benchmark import (
     terminate_process_group,
 )
 from lmcat.config import BenchmarkConfig, Config, VLLMConfig
+from lmcat.execenv import parse_exec_env
 from lmcat.results import ResultRepository
 
 
@@ -184,6 +185,89 @@ def test_run_records_lmcache_version(
 
     row = runner.repository.list_runs(full=True)[0]
     assert row["lmcache_version"] == "0.4.4"
+
+
+def test_run_on_exec_env_places_the_command_and_fetches_the_csv(
+    runner: MultiRoundQARunner, tmp_path: Path
+):
+    class FakeExecutor:
+        def __init__(self):
+            self.command: list[str] | None = None
+            self.published = None
+            self.fetched: str | None = None
+            self.cleared: str | None = None
+
+        def open_remote(self, env, command, *, pid_file, start_new_session):
+            self.env = env
+            self.command = command
+            self.pid_file = pid_file
+            self.start_new_session = start_new_session
+            return subprocess.Popen(
+                [sys.executable, "-c", "print('ran remote')"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            )
+
+        def read_pid(self, _env, _pid_file):
+            return 4242
+
+        def publish(self, _home, workload):
+            self.published = workload
+
+        def fetch(self, _env, remote_path, local_path: Path):
+            self.fetched = remote_path
+            with local_path.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(
+                    stream,
+                    fieldnames=[
+                        "prompt_tokens",
+                        "generation_tokens",
+                        "ttft",
+                        "generation_time",
+                        "launch_time",
+                        "finish_time",
+                    ],
+                )
+                writer.writeheader()
+                writer.writerow(
+                    {
+                        "prompt_tokens": 1,
+                        "generation_tokens": 2,
+                        "ttft": 0.1,
+                        "generation_time": 0.2,
+                        "launch_time": 0,
+                        "finish_time": 1,
+                    }
+                )
+
+        def clear_published(self, _home, ref):
+            self.cleared = ref
+
+        def stop_published(self, _home, ref):
+            raise AssertionError(f"stop should not run after a clean exit: {ref}")
+
+    fake = FakeExecutor()
+    runner.executor = fake
+    env = parse_exec_env("root@10.0.0.8:box")
+
+    metrics = runner.run(exec_env=env)
+
+    assert metrics.total_requests == 1
+    assert fake.command is not None
+    output = fake.command[fake.command.index("--output") + 1]
+    assert output.startswith("/tmp/lmcat/")
+    assert output.endswith(".csv")
+    assert fake.fetched == output
+    assert fake.published is not None
+    assert fake.published.pid == 4242
+    assert fake.published.exec_env == "root@10.0.0.8:box"
+    assert fake.published.container == "box"
+    assert fake.cleared == env.ref
+    assert fake.start_new_session is True
+    row = runner.repository.list_runs(full=True)[0]
+    assert "/tmp/lmcat/" in " ".join(row["benchmark_command"])
+    assert "ran remote" in Path(row["log_path"]).read_text(encoding="utf-8")
 
 
 def test_registry_rejects_unknown_benchmark(

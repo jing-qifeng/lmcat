@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -19,6 +20,8 @@ from statistics import fmean
 from typing import Protocol
 
 from lmcat.config import Config
+from lmcat.execenv import ExecEnv
+from lmcat.executor import ExecError, ProcessExecutor, RemoteWorkload
 from lmcat.process import process_group_belongs_to_session
 from lmcat.results import BenchmarkMetrics, ResultRepository, RunStart
 
@@ -72,6 +75,7 @@ class BenchmarkRunner(Protocol):
         source_commit: str | None = None,
         record: bool = True,
         managed_session: bool = False,
+        exec_env: ExecEnv | None = None,
     ) -> BenchmarkMetrics: ...
 
 
@@ -126,14 +130,54 @@ def terminate_process_group(
     raise BenchmarkError(f"benchmark process group {process.pid} survived SIGKILL")
 
 
+@dataclass(frozen=True)
+class _RemoteTarget:
+    env: ExecEnv
+    remote_csv: str
+    pid_file: str
+
+
+def _retarget_output(command: list[str], output: str) -> list[str]:
+    index = command.index("--output")
+    updated = list(command)
+    updated[index + 1] = output
+    return updated
+
+
+def _stop_attached(process: subprocess.Popen[str], *, managed_session: bool) -> None:
+    """Stop an ssh session that is carrying a remote benchmark."""
+    if process.poll() is not None:
+        return
+    if not managed_session:
+        with suppress(BenchmarkError):
+            terminate_process_group(process)
+        return
+    with suppress(ProcessLookupError):
+        os.kill(process.pid, signal.SIGTERM)
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            return
+        time.sleep(0.05)
+    with suppress(ProcessLookupError):
+        os.kill(process.pid, signal.SIGKILL)
+
+
 class MultiRoundQARunner:
     """Run LMCache's official multi_round_qa benchmark."""
 
     kind = "multi-round-qa"
 
-    def __init__(self, config: Config, repository: ResultRepository):
+    def __init__(
+        self,
+        config: Config,
+        repository: ResultRepository,
+        *,
+        executor: ProcessExecutor | None = None,
+    ):
         self.config = config
         self.repository = repository
+        self.executor = executor or ProcessExecutor()
 
     @classmethod
     def for_config(
@@ -291,15 +335,50 @@ class MultiRoundQARunner:
         stem = f"multi-round-qa-{timestamp}-{suffix}"
         return directory / f"{stem}.csv", directory / f"{stem}.log"
 
+    def _remote_target(self, exec_env: ExecEnv | None) -> _RemoteTarget | None:
+        if exec_env is None or exec_env.kind == "local":
+            return None
+        token = uuid.uuid4().hex[:12]
+        return _RemoteTarget(
+            env=exec_env,
+            remote_csv=f"/tmp/lmcat/{token}.csv",
+            pid_file=f"/tmp/lmcat/{token}.pid",
+        )
+
+    def _publish_remote(self, remote: _RemoteTarget) -> None:
+        pid = self.executor.read_pid(remote.env, remote.pid_file)
+        if pid is None:
+            return
+        self.executor.publish(
+            self.config.home,
+            RemoteWorkload(
+                exec_env=remote.env.ref,
+                pid=pid,
+                user=remote.env.user,
+                host=remote.env.host,
+                container=remote.env.container,
+                ssh_port=remote.env.ssh_port,
+                pid_file=remote.pid_file,
+                csv_path=remote.remote_csv,
+            ),
+        )
+
     def run(
         self,
         *,
         source_commit: str | None = None,
         record: bool = True,
         managed_session: bool = False,
+        exec_env: ExecEnv | None = None,
     ) -> BenchmarkMetrics:
         csv_path, log_path = self._artifact_paths()
         benchmark_command = self.build_command(csv_path)
+        remote = self._remote_target(exec_env)
+        command = (
+            _retarget_output(benchmark_command, remote.remote_csv)
+            if remote is not None
+            else benchmark_command
+        )
         lmcache_version = detect_lmcache_version(self.config)
         start = RunStart(
             benchmark=self.kind,
@@ -311,7 +390,7 @@ class MultiRoundQARunner:
             lmcache_version=lmcache_version,
             vllm_command=list(self.config.vllm.command),
             vllm_env=dict(self.config.vllm.env),
-            benchmark_command=benchmark_command,
+            benchmark_command=command,
         )
         run_id = (
             self.repository.start_run(
@@ -326,15 +405,24 @@ class MultiRoundQARunner:
                 _termination_handlers(),
                 log_path.open("w", encoding="utf-8") as log,
             ):
-                process = subprocess.Popen(
-                    benchmark_command,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                    start_new_session=not managed_session,
-                )
+                if remote is None:
+                    process = subprocess.Popen(
+                        command,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        bufsize=1,
+                        start_new_session=not managed_session,
+                    )
+                else:
+                    process = self.executor.open_remote(
+                        remote.env,
+                        command,
+                        pid_file=remote.pid_file,
+                        start_new_session=not managed_session,
+                    )
+                    self._publish_remote(remote)
                 assert process.stdout is not None
                 for line in process.stdout:
                     log.write(line)
@@ -345,6 +433,8 @@ class MultiRoundQARunner:
                 raise BenchmarkError(
                     f"benchmark exited with code {return_code}; inspect {log_path}"
                 )
+            if remote is not None:
+                self.executor.fetch(remote.env, remote.remote_csv, csv_path)
             metrics = self.summarize(csv_path)
             if run_id is not None:
                 self.repository.finish_run(run_id, metrics)
@@ -364,16 +454,26 @@ class MultiRoundQARunner:
             if run_id is not None:
                 self.repository.fail_run(run_id, message)
             raise BenchmarkError(message) from exc
-        except (BenchmarkError, OSError) as exc:
+        except (BenchmarkError, ExecError, OSError) as exc:
             message = str(exc)
             if run_id is not None:
                 self.repository.fail_run(run_id, message)
             if isinstance(exc, BenchmarkError):
                 raise
+            if isinstance(exc, ExecError):
+                raise BenchmarkError(str(exc)) from exc
             raise BenchmarkError(f"failed to start benchmark: {exc}") from exc
         finally:
+            if remote is not None:
+                if process is not None and process.poll() is None:
+                    with suppress(BenchmarkError, ExecError):
+                        self.executor.stop_published(self.config.home, remote.env.ref)
+                    _stop_attached(process, managed_session=managed_session)
+                else:
+                    self.executor.clear_published(self.config.home, remote.env.ref)
             if (
                 process is not None
+                and remote is None
                 and not managed_session
                 and process_group_belongs_to_session(process.pid, process.pid)
             ):

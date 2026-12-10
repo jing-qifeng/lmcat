@@ -29,7 +29,8 @@ def web_health_url(host: str, port: int) -> str:
 
 def web_is_healthy(host: str, port: int, *, timeout: float = 0.5) -> bool:
     try:
-        response = httpx.get(web_health_url(host, port), timeout=timeout)
+        with httpx.Client(trust_env=False, timeout=timeout) as client:
+            response = client.get(web_health_url(host, port))
     except httpx.HTTPError:
         return False
     return response.status_code == 200

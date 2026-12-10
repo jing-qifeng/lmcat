@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 import lmcat.cli as cli
+import lmcat.runs as runs
 from lmcat.cli import app
 from lmcat.config import initialize_home
 from lmcat.results import ResultRepository, RunStart
@@ -22,6 +23,7 @@ def test_root_help_lists_command_groups():
     assert "vllm" in result.stdout
     assert "bench" in result.stdout
     assert "res" in result.stdout
+    assert "env" in result.stdout
     assert "init" in result.stdout
     assert "serve" in result.stdout
 
@@ -32,6 +34,9 @@ def test_each_command_group_has_detailed_help():
         ["vllm", "start", "--help"],
         ["bench", "run", "--help"],
         ["bench", "stop", "--help"],
+        ["bench", "status", "--help"],
+        ["env", "--help"],
+        ["env", "add", "--help"],
         ["res", "--help"],
     ):
         result = runner.invoke(app, arguments)
@@ -218,20 +223,21 @@ def test_bench_starts_one_managed_background_task(
         def __init__(self, _home):
             pass
 
-        def start(self, command, *, mode):
-            calls.append((command, mode))
-            return SimpleNamespace(pid=2468)
+        def start(self, command, *, mode, exec_env=None):
+            calls.append((command, mode, exec_env))
+            return SimpleNamespace(pid=2468, exec_env=exec_env)
 
-    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBenchManager)
+    monkeypatch.setattr(runs, "BenchmarkProcessManager", FakeBenchManager)
     monkeypatch.setattr(
-        cli, "benchmark_worker_command", lambda *_args, **_kwargs: ["worker"]
+        runs, "benchmark_worker_command", lambda *_args, **_kwargs: ["worker"]
     )
 
     result = runner.invoke(app, ["bench"])
 
     assert result.exit_code == 0
-    assert calls == [(["worker"], "finite")]
+    assert calls == [(["worker"], "finite", None)]
     assert "PID: 2468" in result.stdout
+    assert "Environment: local" in result.stdout
     assert "lmcat bench stop" in result.stdout
 
 
@@ -246,15 +252,15 @@ def test_bench_stop_is_exposed_and_idempotent(
         def __init__(self, _home):
             pass
 
-        def stop(self):
-            calls.append("stop")
+        def stop(self, *, timeout=5, exec_env=None):
+            calls.append(("stop", exec_env))
 
-    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBenchManager)
+    monkeypatch.setattr(runs, "BenchmarkProcessManager", FakeBenchManager)
 
     result = runner.invoke(app, ["bench", "stop"])
 
     assert result.exit_code == 0
-    assert calls == ["stop"]
+    assert calls == [("stop", None)]
     assert "stopped" in result.stdout
 
 
@@ -451,14 +457,14 @@ def test_vllm_busy_triggers_vllm_and_unlimited_benchmark(
         def __init__(self, _home):
             pass
 
-        def start(self, command, *, mode):
-            calls.append(("bench", command, mode))
-            return SimpleNamespace(pid=1357)
+        def start(self, command, *, mode, exec_env=None):
+            calls.append(("bench", command, mode, exec_env))
+            return SimpleNamespace(pid=1357, exec_env=exec_env)
 
     monkeypatch.setattr(cli, "VLLMProcessManager", FakeVLLM)
-    monkeypatch.setattr(cli, "BenchmarkProcessManager", FakeBench)
+    monkeypatch.setattr(runs, "BenchmarkProcessManager", FakeBench)
     monkeypatch.setattr(
-        cli, "benchmark_worker_command", lambda *_args, **_kwargs: ["busy-worker"]
+        runs, "benchmark_worker_command", lambda *_args, **_kwargs: ["busy-worker"]
     )
 
     result = runner.invoke(app, ["vllm", "busy"])
@@ -466,5 +472,77 @@ def test_vllm_busy_triggers_vllm_and_unlimited_benchmark(
     assert result.exit_code == 0
     assert calls == [
         ("vllm", False),
-        ("bench", ["busy-worker"], "busy"),
+        ("bench", ["busy-worker"], "busy", None),
     ]
+
+
+def test_env_add_list_show_and_remove(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    added = runner.invoke(
+        app,
+        ["env", "add", "root@10.0.0.8:box", "--alias", "hwb8", "--note", "npu"],
+    )
+    listed = runner.invoke(app, ["env", "list"])
+    shown = runner.invoke(app, ["env", "show", "hwb8"])
+    removed = runner.invoke(app, ["env", "remove", "hwb8"])
+    gone = runner.invoke(app, ["env", "show", "hwb8"])
+
+    assert added.exit_code == 0, added.stderr
+    assert "Added container root@10.0.0.8:box" in added.stdout
+    assert listed.exit_code == 0
+    assert "local" in listed.stdout
+    assert "hwb8" in listed.stdout
+    assert shown.exit_code == 0
+    assert "box" in shown.stdout
+    assert removed.exit_code == 0
+    assert gone.exit_code != 0
+    assert "unknown execution environment" in gone.stderr
+
+
+def test_bench_run_uses_a_registered_exec_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    added = runner.invoke(app, ["env", "add", "root@10.0.0.8", "--alias", "hwb8"])
+    assert added.exit_code == 0, added.stderr
+    calls = []
+
+    class FakeBenchManager:
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, mode, exec_env=None):
+            calls.append((command, mode, exec_env))
+            return SimpleNamespace(pid=42, exec_env=exec_env)
+
+    monkeypatch.setattr(runs, "BenchmarkProcessManager", FakeBenchManager)
+    monkeypatch.setattr(
+        runs,
+        "benchmark_worker_command",
+        lambda *_args, **kwargs: ["worker", kwargs.get("exec_env")],
+    )
+
+    result = runner.invoke(app, ["bench", "run", "--exec-env", "hwb8"])
+
+    assert result.exit_code == 0, result.stderr
+    assert calls == [(["worker", "root@10.0.0.8"], "finite", "root@10.0.0.8")]
+    assert "Environment: root@10.0.0.8" in result.stdout
+    assert "lmcat bench stop --exec-env root@10.0.0.8" in result.stdout
+
+
+def test_bench_rejects_an_unknown_exec_env(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    result = runner.invoke(app, ["bench", "--exec-env", "root@10.9.9.9"])
+
+    assert result.exit_code != 0
+    assert "unknown execution environment" in result.stderr
+    assert "Traceback" not in result.stderr
