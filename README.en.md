@@ -29,7 +29,8 @@ The site has one port, `serve.web_host` and `serve.web_port`, default `0.0.0.0:8
 Control machine:
 
 - Linux. Process locking uses `fcntl`. Windows is not supported.
-- Python 3.10 or newer.
+- [uv](https://docs.astral.sh/uv/). It installs dependencies and provides the `lmcat` command.
+- Python 3.10 or newer. `uv sync` selects an interpreter that satisfies `requires-python`.
 - `git` and an OpenSSH client.
 - A checkout of LMCache-Ascend for `benchmark.source_repository`. The directory must be a Git repository whose `serve.source_branch` can `git pull --ff-only`, including submodules.
 - Whatever `vllm` and `pip` the config invokes must be on `PATH` **in the environment that starts the scheduler**. The `lmcat` executable's shebang does not change `PATH` for child processes.
@@ -46,18 +47,37 @@ The agent does not listen on a network interface. The control host SSHes in and 
 
 ## Install on the control machine
 
-Install the checkout in editable mode. The site finds `services/hbm_monitor` by walking up from `src/lmcat/site/app.py`. A wheel install does not include that directory.
+Install the checkout in editable mode so `src/lmcat/site/app.py` stays inside it and can walk up to `services/hbm_monitor`.
+
+Install it as a uv tool:
+
+```bash
+uv tool install --editable git+https://github.com/jing-qifeng/lmcat.git@lmcat-v0.2
+```
+
+Upgrade:
+
+```bash
+uv tool upgrade lmcat
+```
+
+When GitHub is not reachable, copy the repository and install from the local directory:
+
+```bash
+uv tool install --editable /path/to/lmcat-v0.2
+```
+
+`lmcat` is placed on `uv tool dir --bin` (default `~/.local/bin`). An editable install uses the sources in the checkout. After a Git install, `uv tool list --show-paths` prints that checkout; use it wherever this document says `/path/to/lmcat-v0.2`.
+
+Sync the locked environment at the repository root. This creates `.venv`, which the boot unit below calls:
 
 ```bash
 cd /path/to/lmcat-v0.2
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -U pip
-python -m pip install -e .
+uv sync
 lmcat --help
 ```
 
-After pulling new code, run `python -m pip install -e .` again in the same environment.
+After pulling new code or changing dependencies, run `uv sync` again in that directory. When `lmcat` came from `uv tool install`, also run `uv tool upgrade lmcat`.
 
 ## Initialize the runtime directory
 
@@ -133,11 +153,11 @@ Run this on the **control machine that will run `lmcat serve`**. SSH to `user@ip
 
 ```bash
 cd /path/to/lmcat-v0.2
-python3 services/hbm_monitor/deploy.py deploy
-python3 services/hbm_monitor/deploy.py status
+uv run services/hbm_monitor/deploy.py deploy
+uv run services/hbm_monitor/deploy.py status
 ```
 
-Update one machine with `python3 services/hbm_monitor/deploy.py deploy --only <name>`.
+Update one machine with `uv run services/hbm_monitor/deploy.py deploy --only <name>`.
 
 The script copies `agent.py` and `probe.py` to `agent.remote_dir` and installs a user service named `hbm-agent.service` (or `nohup` if systemd is unavailable). The agent listens on `127.0.0.1` only.
 
@@ -191,7 +211,7 @@ ExecStop=%h/lmcat-v0.2/.venv/bin/lmcat serve stop
 WantedBy=default.target
 ```
 
-Replace `%h/lmcat-v0.2` and `LMCAT_HOME` with the real paths. `PATH` must include `vllm` and the `pip` used by `serve.install_command`. The site address comes only from `serve.web_host` and `serve.web_port` in `$LMCAT_HOME/config.yaml`.
+Replace `%h/lmcat-v0.2` and `LMCAT_HOME` with the real paths. `.venv` is the environment `uv sync` creates in that directory. To call the uv tool executable, replace the three `.venv/bin/lmcat` paths with `lmcat` from `uv tool dir --bin` (default `%h/.local/bin/lmcat`). `PATH` must include `vllm` and the `pip` used by `serve.install_command`. The site address comes only from `serve.web_host` and `serve.web_port` in `$LMCAT_HOME/config.yaml`.
 
 ```bash
 systemctl --user daemon-reload
@@ -204,7 +224,7 @@ systemctl --user enable --now lmcat-serve.service
 lmcat serve status
 curl -fsS http://127.0.0.1:8999/healthz
 curl -fsS http://127.0.0.1:8999/api/health
-python3 services/hbm_monitor/deploy.py status
+uv run services/hbm_monitor/deploy.py status
 ```
 
 `/healthz` returns `{"status":"ok"}`. `/api/health` includes the latest sample from each machine. In `deploy.py status`, every remote machine's local self-test and SSH path should succeed. DCMI errors, a missed host, and `rc=-8005` are covered in [services/hbm_monitor/README.md](services/hbm_monitor/README.md).
@@ -214,13 +234,15 @@ python3 services/hbm_monitor/deploy.py status
 ```bash
 cd /path/to/lmcat-v0.2
 git pull --ff-only
-source .venv/bin/activate
-python -m pip install -e .
+uv sync
+uv tool upgrade lmcat
 lmcat serve stop
 lmcat serve start
 ```
 
-If `services/hbm_monitor/agent.py` or `probe.py` changed, run `python3 services/hbm_monitor/deploy.py deploy` again on the control machine. Sampler settings are re-read on the next round; the site does not have to restart for those.
+`uv tool upgrade` matches the uv tool install above. Skip it when this checkout was only synced with `uv sync`. For an editable Git install, `uv tool upgrade lmcat` moves that tool to the latest commit on the branch.
+
+If `services/hbm_monitor/agent.py` or `probe.py` changed, run `uv run services/hbm_monitor/deploy.py deploy` again on the control machine. Sampler settings are re-read on the next round; the site does not have to restart for those.
 
 ## Backups
 

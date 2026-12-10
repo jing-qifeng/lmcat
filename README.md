@@ -28,7 +28,8 @@ lmcat 在一台 Linux 控制机上跑 LMCache-Ascend 的定时测试，并把测
 控制机：
 
 - Linux。进程锁用 `fcntl`，不支持在 Windows 上跑。
-- Python 3.10 或更高。
+- [uv](https://docs.astral.sh/uv/)。项目用它安装依赖、提供 `lmcat` 命令。
+- Python 3.10 或更高。`uv sync` 会按 `requires-python` 选择解释器。
 - `git`、OpenSSH 客户端。
 - 一份 LMCache-Ascend 检出，供 `benchmark.source_repository` 使用。该目录必须是 Git 仓库，`serve.source_branch` 能 `git pull --ff-only`，子模块可递归更新。
 - 配置里的 `vllm`、`pip` 必须出现在**启动调度进程时的 `PATH`** 里。`lmcat` 可执行文件的 shebang 不会替子进程改 `PATH`。
@@ -45,18 +46,37 @@ agent 不对网卡监听。控制机 SSH 进去，在目标机本机访问回环
 
 ## 安装控制机
 
-在仓库根目录做可编辑安装。网站通过 `src/lmcat/site/app.py` 向上找到 `services/hbm_monitor`；打成 wheel 再安装会找不到这个目录。
+需要可编辑安装：`src/lmcat/site/app.py` 在检出目录里，才能向上找到 `services/hbm_monitor`。
+
+推荐直接安装为 uv tool：
+
+```bash
+uv tool install --editable git+https://github.com/jing-qifeng/lmcat.git@lmcat-v0.2
+```
+
+更新：
+
+```bash
+uv tool upgrade lmcat
+```
+
+内网不能访问 GitHub 时，先复制仓库，再从本地目录安装：
+
+```bash
+uv tool install --editable /path/to/lmcat-v0.2
+```
+
+`lmcat` 位于 `uv tool dir --bin`（默认 `~/.local/bin`）。可编辑安装使用检出里的源码。从 Git 安装后，用 `uv tool list --show-paths` 看检出位置，下文的 `/path/to/lmcat-v0.2` 换成该目录。
+
+在仓库根目录按 `uv.lock` 同步环境。这会创建 `.venv`，开机自启单元使用其中的 `lmcat`：
 
 ```bash
 cd /path/to/lmcat-v0.2
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -U pip
-python -m pip install -e .
+uv sync
 lmcat --help
 ```
 
-升级代码后在同一环境里重新执行 `python -m pip install -e .`。
+拉过新代码或改过依赖后，在同一目录重新执行 `uv sync`。`lmcat` 来自 `uv tool install` 时，再执行 `uv tool upgrade lmcat`。
 
 ## 初始化运行目录
 
@@ -132,11 +152,11 @@ machines:
 
 ```bash
 cd /path/to/lmcat-v0.2
-python3 services/hbm_monitor/deploy.py deploy
-python3 services/hbm_monitor/deploy.py status
+uv run services/hbm_monitor/deploy.py deploy
+uv run services/hbm_monitor/deploy.py status
 ```
 
-只更新一台：`python3 services/hbm_monitor/deploy.py deploy --only <name>`。
+只更新一台：`uv run services/hbm_monitor/deploy.py deploy --only <name>`。
 
 脚本把 `agent.py` 和 `probe.py` 拷到 `agent.remote_dir`，并写成用户级 systemd 服务 `hbm-agent.service`（失败时退回 `nohup`）。agent 只监听 `127.0.0.1`。
 
@@ -190,7 +210,7 @@ ExecStop=%h/lmcat-v0.2/.venv/bin/lmcat serve stop
 WantedBy=default.target
 ```
 
-把 `%h/lmcat-v0.2` 和 `LMCAT_HOME` 换成实际路径。`PATH` 里要有 `vllm` 和 `serve.install_command` 使用的 `pip`。网站地址只由 `$LMCAT_HOME/config.yaml` 里的 `serve.web_host` / `serve.web_port` 决定。
+把 `%h/lmcat-v0.2` 和 `LMCAT_HOME` 换成实际路径。`.venv` 由该目录下的 `uv sync` 生成。改用 uv tool 的可执行文件时，把三处 `.venv/bin/lmcat` 换成 `uv tool dir --bin` 里的 `lmcat`（默认 `%h/.local/bin/lmcat`）。`PATH` 里要有 `vllm` 和 `serve.install_command` 使用的 `pip`。网站地址只由 `$LMCAT_HOME/config.yaml` 里的 `serve.web_host` / `serve.web_port` 决定。
 
 ```bash
 systemctl --user daemon-reload
@@ -203,7 +223,7 @@ systemctl --user enable --now lmcat-serve.service
 lmcat serve status
 curl -fsS http://127.0.0.1:8999/healthz
 curl -fsS http://127.0.0.1:8999/api/health
-python3 services/hbm_monitor/deploy.py status
+uv run services/hbm_monitor/deploy.py status
 ```
 
 `/healthz` 返回 `{"status":"ok"}`。`/api/health` 里能看到各机最近一次采集。`deploy.py status` 里每台非本机的「本机自检」和「SSH 链路」都应成功。DCMI、失联和 `rc=-8005` 的处理见 [services/hbm_monitor/README.md](services/hbm_monitor/README.md)。
@@ -213,13 +233,15 @@ python3 services/hbm_monitor/deploy.py status
 ```bash
 cd /path/to/lmcat-v0.2
 git pull --ff-only
-source .venv/bin/activate
-python -m pip install -e .
+uv sync
+uv tool upgrade lmcat
 lmcat serve stop
 lmcat serve start
 ```
 
-若改了 `services/hbm_monitor/agent.py` 或 `probe.py`，还要在控制机上重新执行 `python3 services/hbm_monitor/deploy.py deploy`。采集配置的变更下一轮自动生效，不必为此重启网站。
+`uv tool upgrade` 对应上面的 uv tool 安装。只在检出里做了 `uv sync`、没有安装 tool 时，省去这一条。从 Git 可编辑安装时，`uv tool upgrade lmcat` 会更新到该分支的最新提交。
+
+若改了 `services/hbm_monitor/agent.py` 或 `probe.py`，还要在控制机上重新执行 `uv run services/hbm_monitor/deploy.py deploy`。采集配置的变更下一轮自动生效，不必为此重启网站。
 
 ## 备份
 
