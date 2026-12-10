@@ -11,6 +11,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from lmcat.cases import (
+    import_case,
+    list_cases,
+    remove_case,
+    set_default_case,
+    show_case,
+    unset_default_case,
+)
 from lmcat.execenv import (
     add_exec_env,
     list_exec_envs,
@@ -63,6 +71,36 @@ def execution_operations() -> tuple[Operation, ...]:
             "exec_env.resolve",
             "Resolve a ref, alias, or empty value to an environment.",
             resolve_exec_env,
+        ),
+        Operation(
+            "case.list",
+            "List benchmark YAML cases. User files hide built-ins.",
+            list_cases,
+        ),
+        Operation(
+            "case.show",
+            "Show one benchmark case by name.",
+            show_case,
+        ),
+        Operation(
+            "case.default",
+            "Select the case used when a run does not name one.",
+            set_default_case,
+        ),
+        Operation(
+            "case.unset",
+            "Clear the default case so runs use config.yaml.",
+            unset_default_case,
+        ),
+        Operation(
+            "case.import",
+            "Copy a YAML file into the user case catalog.",
+            import_case,
+        ),
+        Operation(
+            "case.remove",
+            "Delete a user case. Built-in cases cannot be removed.",
+            remove_case,
         ),
         Operation(
             "test.start",

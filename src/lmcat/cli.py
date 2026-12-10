@@ -14,6 +14,17 @@ from rich.table import Table
 
 from lmcat.bench_process import BenchmarkProcessError
 from lmcat.benchmark import BenchmarkError, create_runner, print_metrics
+from lmcat.cases import (
+    CaseError,
+    get_default_name,
+    import_case,
+    list_cases,
+    remove_case,
+    resolve_case_name,
+    set_default_case,
+    show_case,
+    unset_default_case,
+)
 from lmcat.config import Config, ConfigError, initialize_home, load_config
 from lmcat.execenv import (
     ExecEnvError,
@@ -40,7 +51,7 @@ app = typer.Typer(
 vllm_app = typer.Typer(help="Manage the configured background vLLM service.")
 serve_app = typer.Typer(help="Manage the background daily test scheduler.")
 bench_app = typer.Typer(
-    help="Run one managed background benchmark.",
+    help="Choose a YAML benchmark case and run it in the background.",
     invoke_without_command=True,
     no_args_is_help=False,
 )
@@ -419,16 +430,23 @@ def _start_managed_benchmark(
     mode: str,
     benchmark: str | None = None,
     exec_env: str | None = None,
+    case: str | None = None,
 ) -> None:
     try:
+        selected = resolve_case_name(config.home, case)
         state = start_test(
-            config, mode=mode, benchmark=benchmark, exec_env=exec_env
+            config,
+            mode=mode,
+            benchmark=benchmark,
+            exec_env=exec_env,
+            case=selected,
         )
-    except (BenchmarkProcessError, ExecEnvError) as exc:
+    except (BenchmarkProcessError, CaseError, ExecEnvError) as exc:
         _fail(str(exc), code=1)
     environment = getattr(state, "exec_env", None) or "local"
     typer.echo("Benchmark launch triggered successfully.")
     typer.echo(f"PID: {state.pid}")
+    typer.echo(f"Case: {selected or 'config.yaml'}")
     typer.echo(f"Environment: {environment}")
     typer.echo("Stop it with:")
     if environment == "local":
@@ -442,27 +460,161 @@ def bench_default(
     ctx: typer.Context,
     exec_env: ExecEnvOption = None,
 ) -> None:
-    """Start one configured benchmark in the background."""
+    """Start the default benchmark case in the background."""
     if ctx.invoked_subcommand is None:
         _start_managed_benchmark(_config(ctx), mode="finite", exec_env=exec_env)
+
+
+@bench_app.command("list")
+def bench_list(ctx: typer.Context) -> None:
+    """List built-in and user benchmark cases."""
+    config = _config(ctx)
+    try:
+        cases = list_cases(config.home)
+        default = get_default_name(config.home)
+    except CaseError as exc:
+        _fail(str(exc), code=1)
+    if not cases:
+        typer.echo("No benchmark cases.")
+        return
+    table = Table(title="Benchmark cases")
+    for heading in ("Name", "Kind", "Origin", "Default", "Description"):
+        table.add_column(heading)
+    for case in cases:
+        table.add_row(
+            case.name,
+            case.benchmark.kind,
+            case.origin,
+            "yes" if case.name == default else "",
+            case.description or "-",
+        )
+    console.print(table)
+
+
+@bench_app.command("show")
+def bench_show(
+    ctx: typer.Context,
+    name: Annotated[
+        str | None,
+        typer.Argument(help="Case name. Omit to show the default case."),
+    ] = None,
+) -> None:
+    """Show one benchmark case."""
+    config = _config(ctx)
+    try:
+        chosen = resolve_case_name(config.home, name)
+        if chosen is None:
+            _fail("no benchmark case is selected; pass a name or set a default")
+            return
+        case = show_case(config.home, chosen)
+    except CaseError as exc:
+        _fail(str(exc), code=1)
+    table = Table(title=case.name, show_header=False)
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    value = case.benchmark
+    rows = (
+        ("Kind", value.kind),
+        ("Origin", case.origin),
+        ("Description", case.description or "-"),
+        ("Path", str(case.path)),
+        ("Command", " ".join(value.command)),
+        ("Model", value.model),
+        ("Base URL", value.base_url),
+        ("Users", str(value.num_users)),
+        ("Rounds", str(value.num_rounds)),
+        ("QPS", str(value.qps)),
+        ("Time", "-" if value.time is None else str(value.time)),
+        ("Source repository", str(value.source_repository or "-")),
+    )
+    for field, item in rows:
+        table.add_row(field, item)
+    console.print(table)
+
+
+@bench_app.command("default")
+def bench_default_case(
+    ctx: typer.Context,
+    name: Annotated[
+        str | None,
+        typer.Argument(help="Case name to select for later runs."),
+    ] = None,
+    unset: Annotated[
+        bool,
+        typer.Option("--unset", help="Use config.yaml instead of a case."),
+    ] = False,
+) -> None:
+    """Show or change the default benchmark case."""
+    if unset and name is not None:
+        _fail("pass either a case name or --unset")
+    config = _config(ctx)
+    try:
+        if unset:
+            unset_default_case(config.home)
+            typer.echo("Default case cleared. Runs use config.yaml.")
+            return
+        if name is None:
+            current = get_default_name(config.home)
+            if current is None:
+                typer.echo("No default case. Runs use config.yaml.")
+                return
+            typer.echo(current)
+            return
+        case = set_default_case(config.home, name)
+    except CaseError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Default case: {case.name}")
+
+
+@bench_app.command("import")
+def bench_import(
+    ctx: typer.Context,
+    path: Annotated[
+        Path,
+        typer.Argument(
+            help="YAML file to copy into the user case catalog.",
+            exists=True,
+            dir_okay=False,
+            resolve_path=True,
+        ),
+    ],
+) -> None:
+    """Install a benchmark YAML. The filename stem becomes the case name."""
+    config = _config(ctx)
+    try:
+        case = import_case(config.home, path)
+    except CaseError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(f"Imported {case.origin} case {case.name}")
+    typer.echo(f"Path: {case.path}")
+
+
+@bench_app.command("remove")
+def bench_remove(
+    ctx: typer.Context,
+    name: Annotated[str, typer.Argument(help="User case name to delete.")],
+) -> None:
+    """Delete a user case. Built-in cases cannot be removed."""
+    config = _config(ctx)
+    try:
+        message = remove_case(config.home, name)
+    except CaseError as exc:
+        _fail(str(exc), code=1)
+    typer.echo(message)
 
 
 @bench_app.command("run")
 def bench_run(
     ctx: typer.Context,
-    benchmark: Annotated[
+    case: Annotated[
         str | None,
-        typer.Argument(
-            help="Runner name; defaults to benchmark.kind from config.yaml."
-        ),
+        typer.Argument(help="Case name. Omit to use the default case."),
     ] = None,
     exec_env: ExecEnvOption = None,
 ) -> None:
-    """Compatibility alias for starting one background benchmark."""
+    """Start one benchmark case in the background."""
     config = _config(ctx)
-    _start_managed_benchmark(
-        config, mode="finite", benchmark=benchmark, exec_env=exec_env
-    )
+    _start_managed_benchmark(config, mode="finite", exec_env=exec_env, case=case)
 
 
 @bench_app.command("stop")

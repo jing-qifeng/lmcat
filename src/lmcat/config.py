@@ -180,6 +180,9 @@ def initialize_home(home: Path | None = None) -> Path:
         "__LMCACHE_CONFIG_FILE__", json.dumps(str(lmcache_config_path.resolve()))
     )
     path.write_text(config_text, encoding="utf-8")
+    from lmcat.cases import seed_case_catalog
+
+    seed_case_catalog(root)
     return path
 
 
@@ -290,6 +293,78 @@ def _schedule(value: Any) -> str:
     return text
 
 
+_BENCHMARK_KEYS = frozenset(
+    {
+        "kind",
+        "command",
+        "num_users",
+        "num_rounds",
+        "qps",
+        "shared_system_prompt",
+        "user_history_prompt",
+        "answer_len",
+        "model",
+        "base_url",
+        "time",
+        "log_interval",
+        "extra_args",
+        "source_repository",
+    }
+)
+
+
+def parse_benchmark(
+    mapping: dict[str, Any], *, section: str = "benchmark"
+) -> BenchmarkConfig:
+    """Validate one benchmark parameter set from a config or case YAML."""
+    data = _mapping(mapping, section)
+    unknown = sorted(set(data) - _BENCHMARK_KEYS)
+    if unknown:
+        raise ConfigError(f"{section} has unknown settings: {', '.join(unknown)}")
+    return BenchmarkConfig(
+        kind=str(_required(data, "kind", section)),
+        command=_command(_required(data, "command", section), f"{section}.command"),
+        num_users=_positive_int(
+            _required(data, "num_users", section), f"{section}.num_users"
+        ),
+        num_rounds=_positive_int(
+            _required(data, "num_rounds", section), f"{section}.num_rounds"
+        ),
+        qps=_positive_float(_required(data, "qps", section), f"{section}.qps"),
+        shared_system_prompt=_non_negative_int(
+            _required(data, "shared_system_prompt", section),
+            f"{section}.shared_system_prompt",
+        ),
+        user_history_prompt=_non_negative_int(
+            _required(data, "user_history_prompt", section),
+            f"{section}.user_history_prompt",
+        ),
+        answer_len=_positive_int(
+            _required(data, "answer_len", section), f"{section}.answer_len"
+        ),
+        model=str(_required(data, "model", section)),
+        base_url=_http_url(_required(data, "base_url", section), f"{section}.base_url"),
+        time=(
+            _positive_int(data["time"], f"{section}.time")
+            if data.get("time") is not None
+            else None
+        ),
+        log_interval=_positive_int(
+            data.get("log_interval", 30), f"{section}.log_interval"
+        ),
+        extra_args=(
+            _command(data.get("extra_args", []), f"{section}.extra_args")
+            if data.get("extra_args")
+            else ()
+        ),
+        source_repository=(
+            Path(str(data["source_repository"])).expanduser()
+            if data.get("source_repository")
+            else None
+        ),
+    )
+
+
 def load_config(path: Path | None = None) -> Config:
     """Load and validate a single lmcat YAML configuration."""
     config_path = (path or get_home() / "config.yaml").expanduser().resolve()
@@ -319,56 +394,7 @@ def load_config(path: Path | None = None) -> Config:
             vllm_raw.get("stop_timeout", 30), "vllm.stop_timeout"
         ),
     )
-    benchmark = BenchmarkConfig(
-        kind=str(_required(benchmark_raw, "kind", "benchmark")),
-        command=_command(
-            _required(benchmark_raw, "command", "benchmark"), "benchmark.command"
-        ),
-        num_users=_positive_int(
-            _required(benchmark_raw, "num_users", "benchmark"),
-            "benchmark.num_users",
-        ),
-        num_rounds=_positive_int(
-            _required(benchmark_raw, "num_rounds", "benchmark"),
-            "benchmark.num_rounds",
-        ),
-        qps=_positive_float(
-            _required(benchmark_raw, "qps", "benchmark"), "benchmark.qps"
-        ),
-        shared_system_prompt=_non_negative_int(
-            _required(benchmark_raw, "shared_system_prompt", "benchmark"),
-            "benchmark.shared_system_prompt",
-        ),
-        user_history_prompt=_non_negative_int(
-            _required(benchmark_raw, "user_history_prompt", "benchmark"),
-            "benchmark.user_history_prompt",
-        ),
-        answer_len=_positive_int(
-            _required(benchmark_raw, "answer_len", "benchmark"),
-            "benchmark.answer_len",
-        ),
-        model=str(_required(benchmark_raw, "model", "benchmark")),
-        base_url=_http_url(
-            _required(benchmark_raw, "base_url", "benchmark"),
-            "benchmark.base_url",
-        ),
-        time=(
-            _positive_int(benchmark_raw["time"], "benchmark.time")
-            if benchmark_raw.get("time") is not None
-            else None
-        ),
-        log_interval=_positive_int(
-            benchmark_raw.get("log_interval", 30), "benchmark.log_interval"
-        ),
-        extra_args=_command(benchmark_raw.get("extra_args", []), "benchmark.extra_args")
-        if benchmark_raw.get("extra_args")
-        else (),
-        source_repository=(
-            Path(str(benchmark_raw["source_repository"])).expanduser()
-            if benchmark_raw.get("source_repository")
-            else None
-        ),
-    )
+    benchmark = parse_benchmark(benchmark_raw)
     serve = ServeConfig(
         schedule=_schedule(serve_raw.get("schedule", "02:00")),
         source_branch=str(serve_raw.get("source_branch", "main")),

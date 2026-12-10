@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from lmcat.benchmark import BenchmarkError, create_runner
+from lmcat.cases import CaseError, apply_case, resolve_case
 from lmcat.config import ConfigError, load_config
 from lmcat.execenv import ExecEnvError, resolve_exec_env
 from lmcat.executor import ExecError
@@ -26,6 +27,7 @@ def benchmark_worker_command(
     benchmark: str | None = None,
     duration: int | None = None,
     exec_env: str | None = None,
+    case: str | None = None,
 ) -> list[str]:
     command = [
         sys.executable,
@@ -43,6 +45,8 @@ def benchmark_worker_command(
         command.extend(["--duration", str(duration)])
     if exec_env is not None:
         command.extend(["--exec-env", exec_env])
+    if case is not None:
+        command.extend(["--case", case])
     return command
 
 
@@ -71,10 +75,14 @@ def run_benchmark_worker(
     benchmark: str | None,
     duration: int | None = None,
     exec_env: str | None = None,
+    case: str | None = None,
 ) -> int:
     try:
         config = load_config(config_path)
         env = resolve_exec_env(config.home, exec_env, require_enabled=True)
+        selected = resolve_case(config.home, case)
+        if selected is not None:
+            config = apply_case(config, selected)
         if benchmark is not None:
             config = replace(
                 config, benchmark=replace(config.benchmark, kind=benchmark)
@@ -102,6 +110,7 @@ def run_benchmark_worker(
         return 0
     except (
         BenchmarkError,
+        CaseError,
         ConfigError,
         ExecEnvError,
         ExecError,
@@ -183,6 +192,7 @@ def main() -> None:
     benchmark_parser.add_argument("--benchmark")
     benchmark_parser.add_argument("--duration", type=int)
     benchmark_parser.add_argument("--exec-env")
+    benchmark_parser.add_argument("--case")
     serve_parser = subparsers.add_parser("serve")
     serve_parser.add_argument("--config", type=Path, required=True)
     serve_mode = serve_parser.add_mutually_exclusive_group()
@@ -196,6 +206,7 @@ def main() -> None:
             benchmark=args.benchmark,
             duration=args.duration,
             exec_env=args.exec_env,
+            case=args.case,
         )
     else:
         code = run_serve_worker(args.config, once=args.once, now=args.now)

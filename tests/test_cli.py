@@ -32,7 +32,9 @@ def test_each_command_group_has_detailed_help():
     for arguments in (
         ["vllm", "--help"],
         ["vllm", "start", "--help"],
+        ["bench", "list", "--help"],
         ["bench", "run", "--help"],
+        ["bench", "default", "--help"],
         ["bench", "stop", "--help"],
         ["bench", "status", "--help"],
         ["env", "--help"],
@@ -546,3 +548,58 @@ def test_bench_rejects_an_unknown_exec_env(
     assert result.exit_code != 0
     assert "unknown execution environment" in result.stderr
     assert "Traceback" not in result.stderr
+
+
+def test_bench_lists_and_selects_cases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    listed = runner.invoke(app, ["bench", "list"])
+    shown = runner.invoke(app, ["bench", "show"])
+    selected = runner.invoke(app, ["bench", "default"])
+
+    assert listed.exit_code == 0, listed.stderr
+    assert "multi-round-qa" in listed.stdout
+    assert "yes" in listed.stdout
+    assert shown.exit_code == 0, shown.stderr
+    assert "Qwen3-32B" in shown.stdout
+    assert selected.stdout.strip() == "multi-round-qa"
+
+
+def test_bench_run_passes_the_named_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    source = tmp_path / "short-qa.yaml"
+    source.write_text(
+        (tmp_path / "cases" / "multi-round-qa.yaml")
+        .read_text(encoding="utf-8")
+        .replace("name: multi-round-qa", "name: short-qa")
+        .replace("num_users: 100", "num_users: 4"),
+        encoding="utf-8",
+    )
+    imported = runner.invoke(app, ["bench", "import", str(source)])
+    assert imported.exit_code == 0, imported.stderr
+    seen: dict[str, object] = {}
+
+    class FakeBenchManager:
+        def __init__(self, _home):
+            pass
+
+        def start(self, command, *, mode, exec_env=None):
+            return SimpleNamespace(pid=9, exec_env=exec_env)
+
+    def command(*_args, **kwargs):
+        seen.update(kwargs)
+        return ["worker"]
+
+    monkeypatch.setattr(runs, "BenchmarkProcessManager", FakeBenchManager)
+    monkeypatch.setattr(runs, "benchmark_worker_command", command)
+
+    result = runner.invoke(app, ["bench", "run", "short-qa"])
+
+    assert result.exit_code == 0, result.stderr
+    assert seen["case"] == "short-qa"
+    assert "Case: short-qa" in result.stdout

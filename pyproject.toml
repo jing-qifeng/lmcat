@@ -32,6 +32,7 @@ packages = ["src/lmcat"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/lmcat/site/static" = "lmcat/site/static"
+"src/lmcat/cases/multi-round-qa.yaml" = "lmcat/cases/multi-round-qa.yaml"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

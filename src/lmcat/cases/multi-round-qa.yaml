@@ -1,0 +1,18 @@
+name: multi-round-qa
+kind: multi-round-qa
+description: LMCache official multi-round QA benchmark.
+command:
+  - python3
+  - /workspace/lmcaches-daily/LMCache/benchmarks/multi_round_qa/multi-round-qa.py
+num_users: 100
+num_rounds: 20
+qps: 0.5
+shared_system_prompt: 1000
+user_history_prompt: 500
+answer_len: 500
+model: Qwen3-32B
+base_url: http://127.0.0.1:8055/v1
+time: 3600
+log_interval: 30
+extra_args: []
+source_repository: /workspace/lmcaches-daily/LMCache-Ascend

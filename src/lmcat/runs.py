@@ -9,6 +9,7 @@ from lmcat.bench_process import (
     BenchmarkProcessState,
     ManagedBenchmark,
 )
+from lmcat.cases import resolve_case_name
 from lmcat.config import Config
 from lmcat.execenv import resolve_exec_env
 from lmcat.worker import benchmark_worker_command
@@ -21,15 +22,18 @@ def start_test(
     benchmark: str | None = None,
     duration: int | None = None,
     exec_env: str | None = None,
+    case: str | None = None,
 ) -> BenchmarkProcessState:
     """Start one managed benchmark on ``exec_env`` (default ``local``)."""
     ref = _canonical_ref(config.home, exec_env)
+    selected = resolve_case_name(config.home, case)
     command = benchmark_worker_command(
         config.path,
         mode=mode,
         benchmark=benchmark,
         duration=duration,
         exec_env=ref,
+        case=selected,
     )
     return BenchmarkProcessManager(config.home).start(
         command, mode=mode, exec_env=ref
