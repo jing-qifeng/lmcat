@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import sqlite3
+import uuid
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,10 +13,12 @@ from typing import Any
 
 from openpyxl import Workbook
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+_LEGACY_SCHEMA_VERSION = 2
 
 FULL_COLUMNS = (
     "id",
+    "uuid",
     "started_at",
     "finished_at",
     "status",
@@ -43,6 +46,7 @@ FULL_COLUMNS = (
 
 SUMMARY_COLUMNS = (
     "id",
+    "uuid",
     "started_at",
     "status",
     "benchmark",
@@ -113,6 +117,7 @@ class ResultRepository:
 
                 CREATE TABLE IF NOT EXISTS benchmark_runs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    uuid TEXT NOT NULL UNIQUE,
                     started_at TEXT NOT NULL,
                     finished_at TEXT,
                     status TEXT NOT NULL,
@@ -146,23 +151,49 @@ class ResultRepository:
                 connection.execute(
                     "INSERT INTO schema_meta(version) VALUES (?)", (SCHEMA_VERSION,)
                 )
+            elif row["version"] == _LEGACY_SCHEMA_VERSION:
+                self._upgrade_legacy_runs(connection)
             elif row["version"] != SCHEMA_VERSION:
                 raise RuntimeError(
                     f"unsupported database schema version: {row['version']}"
                 )
+
+    def _upgrade_legacy_runs(self, connection: sqlite3.Connection) -> None:
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(benchmark_runs)")
+        }
+        if "uuid" not in columns:
+            connection.execute("ALTER TABLE benchmark_runs ADD COLUMN uuid TEXT")
+        missing = connection.execute(
+            "SELECT id FROM benchmark_runs WHERE uuid IS NULL OR uuid = ''"
+        ).fetchall()
+        for item in missing:
+            connection.execute(
+                "UPDATE benchmark_runs SET uuid = ? WHERE id = ?",
+                (str(uuid.uuid4()), int(item["id"])),
+            )
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_benchmark_runs_uuid "
+            "ON benchmark_runs(uuid)"
+        )
+        connection.execute(
+            "UPDATE schema_meta SET version = ?", (SCHEMA_VERSION,)
+        )
 
     def start_run(self, run: RunStart, *, csv_path: str, log_path: str) -> int:
         with self._connect() as connection:
             cursor = connection.execute(
                 """
                 INSERT INTO benchmark_runs (
-                    started_at, status, benchmark, model, base_url,
+                    uuid, started_at, status, benchmark, model, base_url,
                     source_commit, lmcache_version, config_path, parameters_json,
                     vllm_command_json, vllm_env_json, benchmark_command_json,
                     csv_path, log_path
-                ) VALUES (?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    str(uuid.uuid4()),
                     _now(),
                     run.benchmark,
                     run.model,

@@ -120,20 +120,47 @@ function renderCards() {
   }
 }
 
+function shortUuid(value) {
+  if (!value) return "—";
+  return String(value).slice(0, 10);
+}
+
+function markChartSelection() {
+  const selected = rows.find((row) => row.id === selectedId);
+  const token = selected ? selected.uuid : "";
+  for (const tick of document.querySelectorAll(".tick")) {
+    tick.classList.toggle("is-selected", Boolean(token) && tick.dataset.uuid === token);
+  }
+}
+
+function selectRow(row) {
+  if (selectedId === row.id) {
+    closeDetail();
+    return;
+  }
+  selectedId = row.id;
+  renderTable();
+}
+
 function draw(id, key) {
   const svg = document.querySelector(`#${id}`);
   const ns = "http://www.w3.org/2000/svg";
-  const width = 640;
-  const height = 210;
-  const pad = { left: 48, right: 12, top: 16, bottom: 22 };
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.replaceChildren();
   const data = rows
     .filter((row) => row.status === "succeeded" && row[key] != null)
     .slice()
     .reverse();
-  const plotW = width - pad.left - pad.right;
-  const plotH = height - pad.top - pad.bottom;
+  const pad = { left: 52, right: 16, top: 16, bottom: data.length ? 88 : 28 };
+  const plotH = 148;
+  const hostWidth = Math.max((svg.parentElement && svg.parentElement.clientWidth) || 640, 320);
+  const inner = Math.max(hostWidth - pad.left - pad.right, 1);
+  const slot = data.length ? Math.max(16, inner / data.length) : inner;
+  const width = Math.max(hostWidth, pad.left + pad.right + data.length * slot);
+  const height = pad.top + plotH + pad.bottom;
+  const baseline = pad.top + plotH;
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.style.width = `${width}px`;
+  svg.style.height = `${height}px`;
+  svg.replaceChildren();
   const axis = (x1, y1, x2, y2) => {
     const line = document.createElementNS(ns, "line");
     line.setAttribute("x1", x1);
@@ -143,8 +170,8 @@ function draw(id, key) {
     line.setAttribute("class", "axis");
     svg.append(line);
   };
-  axis(pad.left, pad.top, pad.left, pad.top + plotH);
-  axis(pad.left, pad.top + plotH, pad.left + plotW, pad.top + plotH);
+  axis(pad.left, pad.top, pad.left, baseline);
+  axis(pad.left, baseline, width - pad.right, baseline);
   if (!data.length) {
     const text = document.createElementNS(ns, "text");
     text.setAttribute("x", width / 2);
@@ -156,13 +183,9 @@ function draw(id, key) {
     return;
   }
   const values = data.map((row) => Number(row[key]));
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min || 1;
-  const xAt = (index) =>
-    pad.left + (data.length === 1 ? plotW / 2 : (plotW * index) / (data.length - 1));
-  const yAt = (value) => pad.top + plotH - ((value - min) / span) * plotH;
-  const label = (y, value) => {
+  const max = Math.max(...values, 0);
+  const span = max || 1;
+  const yLabel = (y, value) => {
     const text = document.createElementNS(ns, "text");
     text.setAttribute("x", pad.left - 6);
     text.setAttribute("y", y);
@@ -171,28 +194,49 @@ function draw(id, key) {
     text.textContent = num(value, max >= 100 ? 0 : 2);
     svg.append(text);
   };
-  label(pad.top + 8, max);
-  label(pad.top + plotH, min);
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute(
-    "d",
-    data
-      .map((row, index) => `${index ? "L" : "M"}${xAt(index)},${yAt(Number(row[key]))}`)
-      .join(" "),
-  );
-  path.setAttribute("class", "series");
-  svg.append(path);
+  yLabel(pad.top + 8, max);
+  yLabel(baseline, 0);
+  const barW = Math.min(22, slot * 0.62);
   for (const [index, row] of data.entries()) {
-    const dot = document.createElementNS(ns, "circle");
-    dot.setAttribute("cx", xAt(index));
-    dot.setAttribute("cy", yAt(Number(row[key])));
-    dot.setAttribute("r", "3.2");
-    dot.setAttribute("class", "point");
-    const title = document.createElementNS(ns, "title");
-    title.textContent = `${(row.source_commit || "").slice(0, 8)} ${row[key]}`;
-    dot.append(title);
-    svg.append(dot);
+    const value = Number(row[key]);
+    const barH = (value / span) * plotH;
+    const x = pad.left + index * slot + (slot - barW) / 2;
+    const rect = document.createElementNS(ns, "rect");
+    rect.setAttribute("x", x);
+    rect.setAttribute("y", baseline - barH);
+    rect.setAttribute("width", barW);
+    rect.setAttribute("height", Math.max(barH, 0));
+    rect.setAttribute("rx", "2");
+    rect.setAttribute("class", "bar");
+    const tip = document.createElementNS(ns, "title");
+    tip.textContent = `${row.uuid}  ${row[key]}`;
+    rect.append(tip);
+    svg.append(rect);
+    const tick = document.createElementNS(ns, "g");
+    tick.setAttribute("class", "tick");
+    tick.dataset.uuid = row.uuid || "";
+    const labelX = pad.left + index * slot + slot / 2;
+    const hit = document.createElementNS(ns, "rect");
+    hit.setAttribute("x", pad.left + index * slot);
+    hit.setAttribute("y", baseline);
+    hit.setAttribute("width", slot);
+    hit.setAttribute("height", pad.bottom);
+    hit.setAttribute("class", "tick-hit");
+    const label = document.createElementNS(ns, "text");
+    label.setAttribute("transform", `translate(${labelX},${baseline + 8}) rotate(-90)`);
+    label.setAttribute("text-anchor", "end");
+    label.setAttribute("x", "0");
+    label.setAttribute("y", "0");
+    label.setAttribute("class", "chart-tick");
+    label.textContent = shortUuid(row.uuid);
+    const labelTip = document.createElementNS(ns, "title");
+    labelTip.textContent = row.uuid || "";
+    label.append(labelTip);
+    tick.append(hit, label);
+    tick.addEventListener("click", () => selectRow(row));
+    svg.append(tick);
   }
+  markChartSelection();
 }
 
 function cell(text, mono) {
@@ -214,6 +258,7 @@ function renderTable() {
     pill.textContent = row.status || "—";
     status.append(pill);
     tr.append(
+      cell(row.uuid || "—", true),
       cell(when(row.started_at), true),
       status,
       cell(row.benchmark || "—"),
@@ -227,15 +272,7 @@ function renderTable() {
       cell(num(row.average_ttft, 2), true),
       cell(num(row.average_tpot_ms, 1), true),
     );
-    tr.addEventListener("click", () => {
-      if (selectedId === row.id) {
-        closeDetail();
-        return;
-      }
-      selectedId = row.id;
-      renderTable();
-      renderDetail(row);
-    });
+    tr.addEventListener("click", () => selectRow(row));
     runsBody.append(tr);
   }
   if (selectedId != null) {
@@ -243,6 +280,7 @@ function renderTable() {
     if (selected) renderDetail(selected);
     else closeDetail();
   }
+  markChartSelection();
 }
 
 function closeDetail() {
@@ -251,6 +289,7 @@ function closeDetail() {
   resultsView.classList.remove("detail-open");
   detailBody.replaceChildren();
   for (const tr of runsBody.querySelectorAll("tr")) tr.removeAttribute("aria-selected");
+  markChartSelection();
 }
 
 function addDetail(label, value) {
@@ -265,6 +304,7 @@ function renderDetail(row) {
   detail.hidden = false;
   resultsView.classList.add("detail-open");
   detailBody.replaceChildren();
+  addDetail("UUID", row.uuid);
   addDetail("状态", row.status);
   addDetail("提交", row.source_commit);
   addDetail("LMCache 版本", row.lmcache_version);

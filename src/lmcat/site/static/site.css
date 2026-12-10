@@ -200,13 +200,25 @@ html, body {
 
 .panel { padding: 14px 14px 8px; }
 
-.panel svg { width: 100%; height: 210px; display: block; }
+.chart-scroll { overflow-x: auto; }
+
+.panel svg { display: block; }
 
 .axis { stroke: #31415f; }
 
-.series { fill: none; stroke: var(--accent); stroke-width: 2; }
+.bar { fill: var(--accent); }
 
-.point { fill: var(--accent); }
+.tick { cursor: pointer; }
+
+.tick-hit { fill: transparent; }
+
+.chart-tick {
+  fill: var(--muted);
+  font-size: 10px;
+  font-family: var(--mono);
+}
+
+.tick.is-selected .chart-tick { fill: var(--accent); }
 
 .chart-label, .chart-empty {
   fill: var(--muted);

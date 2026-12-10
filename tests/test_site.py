@@ -39,6 +39,11 @@ def test_demo_site_serves_hbm_and_results(tmp_path):
         succeeded = next(row for row in rows if row["status"] == "succeeded")
         assert succeeded["parameters"]["num_users"] == 100
         assert succeeded["actual_qps"] is not None
+        assert len(succeeded["uuid"]) == 36
+        page = client.get("/site.js").text
+        assert "rotate(-90)" in page
+        assert ".slice(0, 10)" in page
+        assert "selectRow(row)" in page
         assert runs.json()["results_mock"] is True
         assert client.get("/api/health").json()["results_mock"] is True
         assert client.get("/api/filters").json()["benchmark"] == ["multi-round-qa"]

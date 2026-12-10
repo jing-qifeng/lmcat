@@ -1,3 +1,5 @@
+import sqlite3
+import uuid
 from pathlib import Path
 
 import pytest
@@ -53,6 +55,7 @@ def test_insert_and_list_round_trip(
 
     row = repository.list_runs(full=True)[0]
     assert row["id"] == run_id
+    assert uuid.UUID(row["uuid"]).version == 4
     assert row["status"] == "succeeded"
     assert row["benchmark"] == "multi-round-qa"
     assert row["parameters"] == {"num_users": 100, "qps": 0.5}
@@ -89,6 +92,7 @@ def test_summary_listing_returns_selected_columns(
 
     assert set(row) == {
         "id",
+        "uuid",
         "started_at",
         "status",
         "benchmark",
@@ -149,3 +153,55 @@ def test_latest_source_commit_returns_newest_attempt(
     )
 
     assert repository.latest_source_commit() == "def456"
+
+
+def test_legacy_database_receives_a_stable_uuid(tmp_path: Path):
+    path = tmp_path / "legacy.db"
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE schema_meta (version INTEGER NOT NULL);
+            INSERT INTO schema_meta(version) VALUES (2);
+            CREATE TABLE benchmark_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                started_at TEXT NOT NULL,
+                finished_at TEXT,
+                status TEXT NOT NULL,
+                benchmark TEXT NOT NULL,
+                model TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                source_commit TEXT,
+                lmcache_version TEXT,
+                config_path TEXT NOT NULL,
+                parameters_json TEXT NOT NULL,
+                vllm_command_json TEXT NOT NULL,
+                vllm_env_json TEXT NOT NULL,
+                benchmark_command_json TEXT NOT NULL,
+                csv_path TEXT NOT NULL,
+                log_path TEXT NOT NULL,
+                error TEXT,
+                total_requests INTEGER,
+                actual_qps REAL,
+                input_tokens_per_second REAL,
+                output_tokens_per_second REAL,
+                average_generation_throughput REAL,
+                average_ttft REAL,
+                average_tpot_ms REAL
+            );
+            INSERT INTO benchmark_runs (
+                started_at, status, benchmark, model, base_url, config_path,
+                parameters_json, vllm_command_json, vllm_env_json,
+                benchmark_command_json, csv_path, log_path
+            ) VALUES (
+                '2026-01-01T00:00:00+00:00', 'succeeded', 'multi-round-qa',
+                'Qwen3-32B', 'http://127.0.0.1:8055/v1', 'demo',
+                '{}', '[]', '{}', '[]', 'a.csv', 'a.log'
+            );
+            """
+        )
+
+    first = ResultRepository(path).list_runs(full=False)[0]["uuid"]
+    second = ResultRepository(path).list_runs(full=False)[0]["uuid"]
+
+    assert uuid.UUID(first).version == 4
+    assert second == first
