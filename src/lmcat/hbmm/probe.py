@@ -43,12 +43,17 @@ class HbmInfo(ctypes.Structure):
 
 
 class ChipInfo(ctypes.Structure):
-    """struct dcmi_chip_info 的前三个名字字段。后面的保留字段不读。"""
+    """struct dcmi_chip_info.
+
+    aicore_cnt is not displayed, but it has to be in the buffer. DCMI writes
+    the whole struct, and a short buffer corrupts the heap.
+    """
 
     _fields_ = [
         ("chip_type", ctypes.c_char * 32),
         ("chip_name", ctypes.c_char * 32),
         ("chip_ver", ctypes.c_char * 32),
+        ("aicore_cnt", ctypes.c_uint),
     ]
 
 
