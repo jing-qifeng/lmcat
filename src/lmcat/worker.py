@@ -18,6 +18,7 @@ from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
 from lmcat.serve_process import ServeProcessManager
 from lmcat.web import WebServer, WebServerError
+from lmcat.web_process import WebProcessManager
 
 
 def benchmark_worker_command(
@@ -48,6 +49,17 @@ def benchmark_worker_command(
     if case is not None:
         command.extend(["--case", case])
     return command
+
+
+def web_worker_command(config_path: Path) -> list[str]:
+    return [
+        sys.executable,
+        "-m",
+        "lmcat.worker",
+        "web",
+        "--config",
+        str(config_path),
+    ]
 
 
 def serve_worker_command(
@@ -121,11 +133,44 @@ def run_benchmark_worker(
         return 1
 
 
+def run_web_worker(config_path: Path) -> int:
+    shutdown = threading.Event()
+    exit_code = 0
+    web: WebServer | None = None
+
+    def request_shutdown(_signum, _frame) -> None:
+        shutdown.set()
+
+    previous = signal.signal(signal.SIGTERM, request_shutdown)
+    manager = WebProcessManager(config_path.expanduser().resolve().parent)
+    try:
+        config = load_config(config_path)
+        web = WebServer(config.home, host=config.web.host, port=config.web.port)
+        web.start()
+        print(
+            f"Site listening on http://{config.web.host}:{config.web.port}",
+            flush=True,
+        )
+        shutdown.wait()
+    except (ConfigError, WebServerError, RuntimeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        exit_code = 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+        if web is not None and web.thread.ident is not None:
+            try:
+                web.stop()
+            except WebServerError as exc:
+                print(f"Error: {exc}", file=sys.stderr, flush=True)
+                exit_code = 1
+        manager.clear_current_process()
+    return exit_code
+
+
 def run_serve_worker(config_path: Path, *, once: bool, now: bool = False) -> int:
     from lmcat.service import DailyService, ServiceError
 
     shutdown = threading.Event()
-    web: WebServer | None = None
     exit_code = 0
 
     def request_shutdown(_signum, _frame) -> None:
@@ -135,13 +180,6 @@ def run_serve_worker(config_path: Path, *, once: bool, now: bool = False) -> int
     manager = ServeProcessManager(config_path.expanduser().resolve().parent)
     try:
         config = load_config(config_path)
-        if not once:
-            web = WebServer(
-                config.home,
-                host=config.serve.web_host,
-                port=config.serve.web_port,
-            )
-            web.start()
         service = DailyService(config)
         if once:
             print("Starting one daily test cycle.", flush=True)
@@ -173,12 +211,6 @@ def run_serve_worker(config_path: Path, *, once: bool, now: bool = False) -> int
         exit_code = 1
     finally:
         signal.signal(signal.SIGTERM, previous)
-        if web is not None:
-            try:
-                web.stop()
-            except WebServerError as exc:
-                print(f"Error: {exc}", file=sys.stderr, flush=True)
-                exit_code = 1
         manager.clear_current_process()
     return exit_code
 
@@ -198,6 +230,8 @@ def main() -> None:
     serve_mode = serve_parser.add_mutually_exclusive_group()
     serve_mode.add_argument("--once", action="store_true")
     serve_mode.add_argument("--now", action="store_true")
+    web_parser = subparsers.add_parser("web")
+    web_parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     if args.worker == "benchmark":
         code = run_benchmark_worker(
@@ -208,6 +242,8 @@ def main() -> None:
             exec_env=args.exec_env,
             case=args.case,
         )
+    elif args.worker == "web":
+        code = run_web_worker(args.config)
     else:
         code = run_serve_worker(args.config, once=args.once, now=args.now)
     raise SystemExit(code)

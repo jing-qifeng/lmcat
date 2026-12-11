@@ -41,7 +41,8 @@ from lmcat.results import ResultRepository
 from lmcat.runs import list_tests, read_test_log, start_test, stop_test, test_log_path
 from lmcat.serve_process import ServeProcessError, ServeProcessManager
 from lmcat.web import web_is_healthy
-from lmcat.worker import serve_worker_command
+from lmcat.web_process import WebProcessError, WebProcessManager
+from lmcat.worker import serve_worker_command, web_worker_command
 
 app = typer.Typer(
     name="lmcat",
@@ -51,6 +52,7 @@ app = typer.Typer(
 )
 vllm_app = typer.Typer(help="Manage the configured background vLLM service.")
 serve_app = typer.Typer(help="Manage the background daily test scheduler.")
+web_app = typer.Typer(help="Manage the lmcat site.")
 bench_app = typer.Typer(
     help="Choose a YAML benchmark case and run it in the background.",
     invoke_without_command=True,
@@ -63,6 +65,7 @@ env_app = typer.Typer(help="Manage machines and containers that can run tests.")
 hbmm_app = typer.Typer(help="Manage the HBM monitor.")
 app.add_typer(vllm_app, name="vllm")
 app.add_typer(serve_app, name="serve")
+app.add_typer(web_app, name="web")
 app.add_typer(bench_app, name="bench")
 app.add_typer(res_app, name="res")
 app.add_typer(env_app, name="env")
@@ -133,7 +136,7 @@ def hbmm_start() -> None:
     path = set_collection_enabled(get_home(), True)
     typer.echo("HBM collection is on.")
     typer.echo(f"State: {path}")
-    typer.echo("A running lmcat serve applies this within a few seconds.")
+    typer.echo("A running lmcat web applies this within a few seconds.")
 
 
 @hbmm_app.command("stop")
@@ -142,7 +145,7 @@ def hbmm_stop() -> None:
     path = set_collection_enabled(get_home(), False)
     typer.echo("HBM collection is off.")
     typer.echo(f"State: {path}")
-    typer.echo("A running lmcat serve applies this within a few seconds.")
+    typer.echo("A running lmcat web applies this within a few seconds.")
 
 
 @app.command("init")
@@ -170,8 +173,6 @@ def _start_serve(ctx: typer.Context, *, once: bool, now: bool = False) -> None:
     typer.echo(f"PID: {state.pid}")
     typer.echo(f"Mode: {mode}")
     typer.echo(f"Schedule: {config.serve.schedule} local time")
-    if not once:
-        typer.echo(f"Web: http://{config.serve.web_host}:{config.serve.web_port}")
     typer.echo(f"Log: {manager.log_path}")
     typer.echo("\nCheck progress:")
     typer.echo("  lmcat serve status")
@@ -211,26 +212,18 @@ def _print_serve_status(ctx: typer.Context) -> None:
     table.add_row("Schedule", status.schedule or config.serve.schedule)
     table.add_row("Started at", status.started_at or "-")
     table.add_row("Daily cycle", "active" if status.cycle_active else "idle")
-    web_enabled = status.mode in {"scheduler", "now"} and status.state != "stopped"
-    if web_enabled:
-        healthy = web_is_healthy(config.serve.web_host, config.serve.web_port)
-        health = "healthy" if healthy else "unhealthy"
-    else:
-        health = "not running"
-    table.add_row("Web bind", f"http://{config.serve.web_host}:{config.serve.web_port}")
-    table.add_row("Web health", health)
     console.print(table)
 
 
 @app.command("status")
 def status(ctx: typer.Context) -> None:
-    """Show daily scheduler and site health."""
+    """Show daily scheduler state."""
     _print_serve_status(ctx)
 
 
 @serve_app.command("status")
 def serve_status(ctx: typer.Context) -> None:
-    """Show scheduler, daily-cycle, and site state."""
+    """Show scheduler and daily-cycle state."""
     _print_serve_status(ctx)
 
 
@@ -247,7 +240,7 @@ def serve_stop(ctx: typer.Context) -> None:
         return
     typer.echo("lmcat serve stop triggered successfully.")
     if status.cycle_active:
-        typer.echo("The current daily cycle will finish before the site stops.")
+        typer.echo("The current daily cycle will finish before the scheduler stops.")
     typer.echo("Check progress with: lmcat serve status")
 
 
@@ -267,6 +260,100 @@ def serve_logs(
     try:
         typer.echo(manager.read_logs(lines=lines), nl=False)
     except ServeProcessError as exc:
+        _fail(str(exc), code=1)
+    if not follow:
+        return
+    try:
+        with manager.log_path.open(encoding="utf-8", errors="replace") as stream:
+            stream.seek(0, 2)
+            while True:
+                line = stream.readline()
+                if line:
+                    typer.echo(line, nl=False)
+                else:
+                    time.sleep(0.25)
+    except FileNotFoundError:
+        _fail(f"log file does not exist: {manager.log_path}", code=1)
+    except KeyboardInterrupt:
+        return
+
+
+@web_app.command("start")
+def web_start(ctx: typer.Context) -> None:
+    """Start the site in the background and return."""
+    config = _config(ctx)
+    manager = WebProcessManager(config.home)
+    try:
+        state = manager.start(web_worker_command(config.path))
+    except WebProcessError as exc:
+        _fail(str(exc), code=1)
+    typer.echo("lmcat web launch triggered successfully.")
+    typer.echo(f"PID: {state.pid}")
+    typer.echo(f"Web: http://{config.web.host}:{config.web.port}")
+    typer.echo(f"Log: {manager.log_path}")
+    typer.echo("\nCheck progress:")
+    typer.echo("  lmcat web status")
+    typer.echo("  lmcat web logs -f")
+
+
+@web_app.command("status")
+def web_status(ctx: typer.Context) -> None:
+    """Show whether the site process is up and answering."""
+    config = _config(ctx)
+    try:
+        status = WebProcessManager(config.home).status()
+    except WebProcessError as exc:
+        _fail(str(exc), code=1)
+    if status.state in {"running", "stopping"}:
+        health = (
+            "healthy"
+            if web_is_healthy(config.web.host, config.web.port)
+            else "unhealthy"
+        )
+    else:
+        health = "not running"
+    table = Table(title="lmcat web status", show_header=False)
+    table.add_column("Field", style="bold")
+    table.add_column("Value")
+    table.add_row("State", status.state)
+    table.add_row("PID", str(status.pid) if status.pid is not None else "-")
+    table.add_row("Started at", status.started_at or "-")
+    table.add_row("Web bind", f"http://{config.web.host}:{config.web.port}")
+    table.add_row("Web health", health)
+    console.print(table)
+
+
+@web_app.command("stop")
+def web_stop(ctx: typer.Context) -> None:
+    """Trigger a graceful site stop and return immediately."""
+    config = _config(ctx)
+    try:
+        status = WebProcessManager(config.home).stop()
+    except WebProcessError as exc:
+        _fail(str(exc), code=1)
+    if status.state == "stopped":
+        typer.echo("lmcat web is already stopped.")
+        return
+    typer.echo("lmcat web stop triggered successfully.")
+    typer.echo("Check progress with: lmcat web status")
+
+
+@web_app.command("logs")
+def web_logs(
+    ctx: typer.Context,
+    lines: Annotated[
+        int, typer.Option("--lines", "-n", min=1, help="Number of recent lines.")
+    ] = 100,
+    follow: Annotated[
+        bool, typer.Option("--follow", "-f", help="Keep printing appended log lines.")
+    ] = False,
+) -> None:
+    """Print site logs captured by lmcat."""
+    config = _config(ctx)
+    manager = WebProcessManager(config.home)
+    try:
+        typer.echo(manager.read_logs(lines=lines), nl=False)
+    except WebProcessError as exc:
         _fail(str(exc), code=1)
     if not follow:
         return

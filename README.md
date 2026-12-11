@@ -6,13 +6,13 @@ lmcat 在一台 Linux 控制机上跑 LMCache-Ascend 的定时测试，并把测
 
 ## 部署出来的是什么
 
-`uv tool install` 把 lmcat 和 HBM 监控（hbmm）一起装好。控制机上的长期进程是 `lmcat serve`。采集 agent 不在安装时下发；机器在网站上添加。
+`uv tool install` 把 lmcat 和 HBM 监控（hbmm）一起装好。控制机上的长期进程是 `lmcat web` 和 `lmcat serve`。采集 agent 不在安装时下发；机器在网站上添加。
 
 ```
 控制机
-  lmcat serve          定时拉取 LMCache-Ascend、在本机拉起 vLLM、跑当日测试
-                       同一个进程在 serve.web_port 提供 0.2 网站
+  lmcat web            在 web.port 提供 0.2 网站
                        （测试结果 + /hbm/ 看板；HBM 采集线程也在这个进程里）
+  lmcat serve          定时拉取 LMCache-Ascend、在本机拉起 vLLM、跑当日测试
         │
         │  SSH（只连目标机，再访问它的 127.0.0.1）
         ▼
@@ -21,7 +21,7 @@ lmcat 在一台 Linux 控制机上跑 LMCache-Ascend 的定时测试，并把测
 
 定时测试的 vLLM 和基准进程由 `lmcat serve` 在**控制机本机**启动。控制机需要能跑配置里的 `vllm` 命令，也需要能在 `benchmark.source_repository` 里执行 `git pull` 和 `pip install`。
 
-网站只有这一个端口，由 `serve.web_host` 和 `serve.web_port` 决定，默认 `0.0.0.0:8999`。`lmcat serve start` 和 `lmcat serve now` 会监听它。`lmcat serve once` 只跑一轮测试，不打开网站。
+网站只有这一个端口，由 `web.host` 和 `web.port` 决定，默认 `0.0.0.0:8999`。`lmcat web start` 监听它。旧配置里的 `serve.web_host` / `serve.web_port` 仍然有效。`lmcat serve` 不再打开网站。
 
 ## 环境
 
@@ -108,11 +108,11 @@ lmcat init
 - `serve.source_branch`：默认 `main`。
 - `serve.uninstall_command` / `serve.install_command`：默认是 `pip uninstall -y lmcache-ascend` 和 `pip install -v --no-build-isolation -e .`。如果 vLLM 和 LMCache 不在当前虚拟环境里，把这两条改成那个环境的 `pip` 绝对路径。
 - `serve.schedule`：本机时区的 `HH:MM`，默认 `02:00`。
-- `serve.web_host` / `serve.web_port`：唯一的网站地址，默认 `0.0.0.0:8999`。只在本机看的话把 `web_host` 改成 `127.0.0.1`。测试结果读 `$LMCAT_HOME/lmcat.db`。库还不存在时结果页是空的。
+- `web.host` / `web.port`：唯一的网站地址，默认 `0.0.0.0:8999`。只在本机看的话把 `host` 改成 `127.0.0.1`。还没改成 `web` 段的旧配置继续读 `serve.web_host` / `serve.web_port`。测试结果读 `$LMCAT_HOME/lmcat.db`。库还不存在时结果页是空的。
 
 ## HBM 监控
 
-`lmcat serve` 打开网站。采集默认就是开的，用下面两条开关，不必重启网站：
+`lmcat web` 打开网站。采集默认就是开的，用下面两条开关，不必重启网站：
 
 ```bash
 lmcat hbmm stop
@@ -121,7 +121,29 @@ lmcat hbmm start
 
 还没有机器时，HBM 页是纳管入口，不是一张空的监控图。可以一键添加本机，或填写其他机器。机器写进配置之后才初始化：本机直接采样，其他机器再部署采集 agent。安装阶段不往目标机拷贝脚本。
 
-`local: true` 只能标在实际运行 `lmcat serve` 的那一台。增删机器后，采集线程下一轮会重读配置。
+`local: true` 只能标在实际运行 `lmcat web` 的那一台。增删机器后，采集线程下一轮会重读配置。
+
+## 启动网站
+
+`LMCAT_HOME` 要和初始化时一致。
+
+```bash
+lmcat web start
+lmcat web status
+```
+
+`start` 把网站进程放到新会话后立即返回。状态记在 `$LMCAT_HOME/run/web.json`，日志在 `$LMCAT_HOME/logs/web.log`。`Web health` 为 `healthy` 表示网站已在 `web.port` 上应答。HBM 读取 `$LMCAT_HOME/hbmm/config.yaml`，采样写入 `$LMCAT_HOME/hbmm/hbm.db`。还没有机器时，看板是空的。
+
+停掉网站：`lmcat web stop`。调度进程不受影响。
+
+从别的机器看默认绑定地址时，用 SSH 隧道（端口与 `web.port` 一致）：
+
+```bash
+ssh -N -L 8999:127.0.0.1:8999 <user>@<控制机>
+# 浏览器打开 http://127.0.0.1:8999/
+```
+
+`host` 为 `0.0.0.0` 时，隧道的目标仍是控制机的 `127.0.0.1`。
 
 ## 启动调度进程
 
@@ -132,22 +154,13 @@ lmcat serve start
 lmcat serve status
 ```
 
-`start` 把工作进程放到新会话后立即返回。状态记在 `$LMCAT_HOME/run/serve.json`，日志在 `$LMCAT_HOME/logs/serve.log`。`Web health` 为 `healthy` 表示网站已在 `serve.web_port` 上应答。HBM 读取 `$LMCAT_HOME/hbmm/config.yaml`，采样写入 `$LMCAT_HOME/hbmm/hbm.db`。还没有机器时，看板是空的。
+`start` 把工作进程放到新会话后立即返回。状态记在 `$LMCAT_HOME/run/serve.json`，日志在 `$LMCAT_HOME/logs/serve.log`。这个进程不监听网站。
 
-停掉调度和网站：`lmcat serve stop`。
-
-从别的机器看默认绑定地址时，用 SSH 隧道（端口与 `serve.web_port` 一致）：
-
-```bash
-ssh -N -L 8999:127.0.0.1:8999 <user>@<控制机>
-# 浏览器打开 http://127.0.0.1:8999/
-```
-
-`web_host` 为 `0.0.0.0` 时，隧道的目标仍是控制机的 `127.0.0.1`。
+停掉调度：`lmcat serve stop`。
 
 ## 开机自启
 
-仓库不带 systemd 单元。`lmcat serve start` 能熬过当前 shell 退出，但机器重启后不会自己起来。用 systemd 用户实例托管，并打开 linger：
+仓库不带 systemd 单元。`lmcat web start` 和 `lmcat serve start` 能熬过当前 shell 退出，但机器重启后不会自己起来。用 systemd 用户实例托管，并打开 linger：
 
 ```bash
 loginctl enable-linger "$USER"
@@ -172,16 +185,36 @@ ExecStop=%h/.local/bin/lmcat serve stop
 WantedBy=default.target
 ```
 
-把 `LMCAT_HOME` 换成实际路径。`lmcat` 用 `uv tool dir --bin` 里的可执行文件（默认 `%h/.local/bin/lmcat`）。`PATH` 里要有 `vllm` 和 `serve.install_command` 使用的 `pip`。网站地址只由 `$LMCAT_HOME/config.yaml` 里的 `serve.web_host` / `serve.web_port` 决定。
+网站用另一份单元，`~/.config/systemd/user/lmcat-web.service`：
+
+```ini
+[Unit]
+Description=lmcat site
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LMCAT_HOME=%h/.lmcat
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/lmcat web start
+ExecStop=%h/.local/bin/lmcat web stop
+
+[Install]
+WantedBy=default.target
+```
+
+把 `LMCAT_HOME` 换成实际路径。`lmcat` 用 `uv tool dir --bin` 里的可执行文件（默认 `%h/.local/bin/lmcat`）。调度单元的 `PATH` 里要有 `vllm` 和 `serve.install_command` 使用的 `pip`。网站地址只由 `$LMCAT_HOME/config.yaml` 里的 `web.host` / `web.port` 决定；旧的 `serve.web_host` / `serve.web_port` 仍可用。
 
 ```bash
 systemctl --user daemon-reload
+systemctl --user enable --now lmcat-web.service
 systemctl --user enable --now lmcat-serve.service
 ```
 
 ## 部署检查
 
 ```bash
+lmcat web status
 lmcat serve status
 curl -fsS http://127.0.0.1:8999/healthz
 curl -fsS http://127.0.0.1:8999/api/health
@@ -193,11 +226,13 @@ curl -fsS http://127.0.0.1:8999/api/health
 
 ```bash
 uv tool upgrade lmcat
+lmcat web stop
+lmcat web start
 lmcat serve stop
 lmcat serve start
 ```
 
-在检出目录里用 `uv sync` 开发时，先 `git pull --ff-only`，再 `uv sync`，然后同样重启 `lmcat serve`。网页上改过的机器清单留在 `$LMCAT_HOME/hbmm/config.yaml`，升级不会覆盖它。
+在检出目录里用 `uv sync` 开发时，先 `git pull --ff-only`，再 `uv sync`，然后同样重启 `lmcat web` 和 `lmcat serve`。网页上改过的机器清单留在 `$LMCAT_HOME/hbmm/config.yaml`，升级不会覆盖它。
 
 ## 备份
 

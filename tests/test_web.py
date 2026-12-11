@@ -59,8 +59,8 @@ def test_web_server_rejects_an_occupied_healthy_port(tmp_path: Path):
     config_path = initialize_home(tmp_path)
     text = config_path.read_text(encoding="utf-8")
     config_path.write_text(
-        text.replace("web_host: 0.0.0.0", "web_host: 127.0.0.1").replace(
-            "web_port: 8999", f"web_port: {port}"
+        text.replace("host: 0.0.0.0", "host: 127.0.0.1", 1).replace(
+            "port: 8999", f"port: {port}", 1
         ),
         encoding="utf-8",
     )
@@ -71,7 +71,7 @@ def test_web_server_rejects_an_occupied_healthy_port(tmp_path: Path):
     def healthz() -> dict[str, str]:
         return {"status": "ok"}
 
-    server = WebServer(config.home, host=config.serve.web_host, port=port, app=app)
+    server = WebServer(config.home, host=config.web.host, port=port, app=app)
     try:
         with pytest.raises(WebServerError, match="exited before becoming healthy"):
             server.start(timeout=1)

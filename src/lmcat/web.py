@@ -1,4 +1,4 @@
-"""Run the lmcat site inside the serve worker."""
+"""Run the lmcat site inside the web worker."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ def web_is_healthy(host: str, port: int, *, timeout: float = 0.5) -> bool:
 
 
 class WebServer:
-    """Run the site in a thread owned by the serve worker."""
+    """Run the site in a thread owned by the web worker."""
 
     def __init__(
         self,

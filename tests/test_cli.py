@@ -26,6 +26,7 @@ def test_root_help_lists_command_groups():
     assert "env" in result.stdout
     assert "init" in result.stdout
     assert "serve" in result.stdout
+    assert "web" in result.stdout
     assert "hbmm" in result.stdout
 
 
@@ -41,6 +42,8 @@ def test_each_command_group_has_detailed_help():
         ["env", "--help"],
         ["env", "add", "--help"],
         ["res", "--help"],
+        ["web", "--help"],
+        ["web", "start", "--help"],
         ["hbmm", "--help"],
         ["hbmm", "start", "--help"],
         ["hbmm", "stop", "--help"],
@@ -346,7 +349,7 @@ def test_serve_now_triggers_immediate_cycle_then_scheduler(
     assert result.exit_code == 0
     assert calls == [(["serve-worker", "--now"], "02:00", "now")]
     assert "PID: 8765" in result.stdout
-    assert "Web:" in result.stdout
+    assert "Web:" not in result.stdout
 
 
 def test_serve_start_triggers_scheduler_and_returns(
@@ -409,7 +412,7 @@ def test_serve_status_reports_process_and_cycle_state(
     assert "active" in result.stdout
 
 
-def test_root_status_reports_scheduler_and_web_health(
+def test_root_status_reports_scheduler_without_the_site(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
@@ -430,13 +433,70 @@ def test_root_status_reports_scheduler_and_web_health(
             )
 
     monkeypatch.setattr(cli, "ServeProcessManager", FakeManager)
-    monkeypatch.setattr(cli, "web_is_healthy", lambda *_: True)
 
     result = runner.invoke(app, ["status"])
 
     assert result.exit_code == 0, result.stdout
+    assert "running" in result.stdout
+    assert "Web health" not in result.stdout
+
+
+def test_web_start_triggers_the_site_and_returns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+    calls = []
+
+    class FakeManager:
+        log_path = tmp_path / "logs" / "web.log"
+
+        def __init__(self, _home):
+            pass
+
+        def start(self, command):
+            calls.append(command)
+            return SimpleNamespace(pid=2468)
+
+    monkeypatch.setattr(cli, "WebProcessManager", FakeManager)
+    monkeypatch.setattr(
+        cli, "web_worker_command", lambda *_args, **_kwargs: ["web-worker"]
+    )
+
+    result = runner.invoke(app, ["web", "start"])
+
+    assert result.exit_code == 0
+    assert calls == [["web-worker"]]
+    assert "PID: 2468" in result.stdout
+    assert "Web: http://0.0.0.0:8999" in result.stdout
+
+
+def test_web_status_reports_site_health(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+    initialize_home(tmp_path)
+
+    class FakeManager:
+        def __init__(self, _home):
+            pass
+
+        def status(self):
+            return SimpleNamespace(
+                state="running",
+                pid=1357,
+                started_at="2026-07-28T00:00:00+00:00",
+            )
+
+    monkeypatch.setattr(cli, "WebProcessManager", FakeManager)
+    monkeypatch.setattr(cli, "web_is_healthy", lambda *_args, **_kwargs: True)
+
+    result = runner.invoke(app, ["web", "status"])
+
+    assert result.exit_code == 0, result.stdout
     assert "Web health" in result.stdout
     assert "healthy" in result.stdout
+    assert "1357" in result.stdout
 
 
 def test_serve_stop_only_reports_shutdown_trigger(

@@ -6,14 +6,14 @@ lmcat runs scheduled LMCache-Ascend tests on one Linux control machine and serve
 
 ## What gets deployed
 
-`uv tool install` installs lmcat and the HBM monitor (hbmm) together. The long-running process on the control machine is `lmcat serve`. Collector agents are not pushed at install time; machines are added on the site.
+`uv tool install` installs lmcat and the HBM monitor (hbmm) together. The long-running processes on the control machine are `lmcat web` and `lmcat serve`. Collector agents are not pushed at install time; machines are added on the site.
 
 ```
 control machine
+  lmcat web            serves the 0.2 site on web.port
+                       (results plus the /hbm/ board; the HBM sampler runs here)
   lmcat serve          pulls LMCache-Ascend on a schedule, starts vLLM locally,
-                       and runs that day's test. The same process serves the
-                       0.2 site on serve.web_port (results plus the /hbm/ board;
-                       the HBM sampler runs in this process)
+                       and runs that day's test
         │
         │  SSH (the control host connects, then talks to 127.0.0.1 on the target)
         ▼
@@ -22,7 +22,7 @@ control machine
 
 `lmcat serve` starts vLLM and the benchmark on the **control machine itself**. That machine must be able to run the configured `vllm` command, and it must be able to `git pull` and `pip install` inside `benchmark.source_repository`.
 
-The site has one port, `serve.web_host` and `serve.web_port`, default `0.0.0.0:8999`. `lmcat serve start` and `lmcat serve now` listen on it. `lmcat serve once` runs a single cycle and does not open the site.
+The site has one port, `web.host` and `web.port`, default `0.0.0.0:8999`. `lmcat web start` listens on it. An older config that still has `serve.web_host` / `serve.web_port` keeps working. `lmcat serve` does not open the site.
 
 ## Requirements
 
@@ -109,11 +109,11 @@ Edit `$LMCAT_HOME/config.yaml`. For deployment, point the following at this mach
 - `serve.source_branch`: `main` by default.
 - `serve.uninstall_command` / `serve.install_command`: default to `pip uninstall -y lmcache-ascend` and `pip install -v --no-build-isolation -e .`. If vLLM and LMCache live in a different environment, use that environment's absolute `pip` path.
 - `serve.schedule`: `HH:MM` in the control machine's local time. Default `02:00`.
-- `serve.web_host` / `serve.web_port`: the only site address. Default `0.0.0.0:8999`. Set `web_host` to `127.0.0.1` when it should not be reachable off-box. Results are read from `$LMCAT_HOME/lmcat.db`. An empty results page before the first run is expected.
+- `web.host` / `web.port`: the only site address. Default `0.0.0.0:8999`. Set `host` to `127.0.0.1` when it should not be reachable off-box. A config that has not moved to the `web` section still reads `serve.web_host` / `serve.web_port`. Results are read from `$LMCAT_HOME/lmcat.db`. An empty results page before the first run is expected.
 
 ## HBM monitor
 
-`lmcat serve` opens the site. Collection is on by default. These commands switch it without restarting the site:
+`lmcat web` opens the site. Collection is on by default. These commands switch it without restarting the site:
 
 ```bash
 lmcat hbmm stop
@@ -122,7 +122,29 @@ lmcat hbmm start
 
 With no machines enrolled, the HBM page is the enrollment screen. Add this host in one click, or enter another machine. Setup runs after the machine is saved: this host is sampled directly, and other hosts then receive the collector agent. Install does not copy scripts onto target machines.
 
-Mark `local: true` only on the machine that actually runs `lmcat serve`. The sampler re-reads the file every round.
+Mark `local: true` only on the machine that actually runs `lmcat web`. The sampler re-reads the file every round.
+
+## Start the site
+
+`LMCAT_HOME` must be the directory you initialized.
+
+```bash
+lmcat web start
+lmcat web status
+```
+
+`start` places the site process in a new session and returns. State is `$LMCAT_HOME/run/web.json`. The log is `$LMCAT_HOME/logs/web.log`. `Web health` of `healthy` means the site is answering on `web.port`. HBM reads `$LMCAT_HOME/hbmm/config.yaml` and writes samples to `$LMCAT_HOME/hbmm/hbm.db`. The board is empty until a machine is added.
+
+Stop the site with `lmcat web stop`. The scheduler keeps running.
+
+From another machine, open an SSH tunnel to `web.port`:
+
+```bash
+ssh -N -L 8999:127.0.0.1:8999 <user>@<control-host>
+# open http://127.0.0.1:8999/
+```
+
+When `host` is `0.0.0.0`, the tunnel target is still `127.0.0.1` on the control host.
 
 ## Start the scheduler
 
@@ -133,22 +155,13 @@ lmcat serve start
 lmcat serve status
 ```
 
-`start` places the worker in a new session and returns. State is `$LMCAT_HOME/run/serve.json`. The log is `$LMCAT_HOME/logs/serve.log`. `Web health` of `healthy` means the site is answering on `serve.web_port`. HBM reads `$LMCAT_HOME/hbmm/config.yaml` and writes samples to `$LMCAT_HOME/hbmm/hbm.db`. The board is empty until a machine is added.
+`start` places the worker in a new session and returns. State is `$LMCAT_HOME/run/serve.json`. The log is `$LMCAT_HOME/logs/serve.log`. This process does not listen for the site.
 
-Stop the scheduler and the site with `lmcat serve stop`.
-
-From another machine, open an SSH tunnel to `serve.web_port`:
-
-```bash
-ssh -N -L 8999:127.0.0.1:8999 <user>@<control-host>
-# open http://127.0.0.1:8999/
-```
-
-When `web_host` is `0.0.0.0`, the tunnel target is still `127.0.0.1` on the control host.
+Stop the scheduler with `lmcat serve stop`.
 
 ## Start on boot
 
-The repository does not ship a systemd unit. `lmcat serve start` survives the current shell exiting, but not a reboot. Run it from the user's systemd instance, with linger enabled:
+The repository does not ship a systemd unit. `lmcat web start` and `lmcat serve start` survive the current shell exiting, but not a reboot. Run them from the user's systemd instance, with linger enabled:
 
 ```bash
 loginctl enable-linger "$USER"
@@ -173,16 +186,36 @@ ExecStop=%h/.local/bin/lmcat serve stop
 WantedBy=default.target
 ```
 
-Replace `LMCAT_HOME` with the real path. `lmcat` is the executable from `uv tool dir --bin` (default `%h/.local/bin/lmcat`). `PATH` must include `vllm` and the `pip` used by `serve.install_command`. The site address comes only from `serve.web_host` and `serve.web_port` in `$LMCAT_HOME/config.yaml`.
+The site uses a second unit, `~/.config/systemd/user/lmcat-web.service`:
+
+```ini
+[Unit]
+Description=lmcat site
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=LMCAT_HOME=%h/.lmcat
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/.local/bin/lmcat web start
+ExecStop=%h/.local/bin/lmcat web stop
+
+[Install]
+WantedBy=default.target
+```
+
+Replace `LMCAT_HOME` with the real path. `lmcat` is the executable from `uv tool dir --bin` (default `%h/.local/bin/lmcat`). The scheduler unit's `PATH` must include `vllm` and the `pip` used by `serve.install_command`. The site address comes from `web.host` and `web.port` in `$LMCAT_HOME/config.yaml`. The older `serve.web_host` / `serve.web_port` keys still work.
 
 ```bash
 systemctl --user daemon-reload
+systemctl --user enable --now lmcat-web.service
 systemctl --user enable --now lmcat-serve.service
 ```
 
 ## Deployment check
 
 ```bash
+lmcat web status
 lmcat serve status
 curl -fsS http://127.0.0.1:8999/healthz
 curl -fsS http://127.0.0.1:8999/api/health
@@ -194,11 +227,13 @@ curl -fsS http://127.0.0.1:8999/api/health
 
 ```bash
 uv tool upgrade lmcat
+lmcat web stop
+lmcat web start
 lmcat serve stop
 lmcat serve start
 ```
 
-When developing from a checkout with `uv sync`, run `git pull --ff-only` and `uv sync`, then restart `lmcat serve` the same way. The machine list in `$LMCAT_HOME/hbmm/config.yaml` is left in place across upgrades.
+When developing from a checkout with `uv sync`, run `git pull --ff-only` and `uv sync`, then restart `lmcat web` and `lmcat serve` the same way. The machine list in `$LMCAT_HOME/hbmm/config.yaml` is left in place across upgrades.
 
 ## Backups
 

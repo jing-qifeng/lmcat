@@ -7,20 +7,13 @@ from lmcat.config import initialize_home
 from lmcat.execenv import add_exec_env
 
 
-def test_scheduler_worker_stops_web_server_after_shutdown(monkeypatch, tmp_path: Path):
+def test_scheduler_worker_does_not_open_the_site(monkeypatch, tmp_path: Path):
     config_path = initialize_home(tmp_path)
     events: list[str] = []
 
     class FakeWebServer:
-        def __init__(self, _home, *, host: str, port: int):
-            assert host == "0.0.0.0"
-            assert port == 8999
-
-        def start(self):
-            events.append("web:start")
-
-        def stop(self):
-            events.append("web:stop")
+        def __init__(self, *_args, **_kwargs):
+            events.append("web")
 
     class FakeDailyService:
         def __init__(self, _config):
@@ -38,22 +31,39 @@ def test_scheduler_worker_stops_web_server_after_shutdown(monkeypatch, tmp_path:
     )
 
     assert worker.run_serve_worker(config_path, once=False) == 0
-    assert events == ["web:start", "schedule:run", "web:stop"]
+    assert events == ["schedule:run"]
 
 
-def test_now_worker_runs_cycle_then_continues_scheduler(monkeypatch, tmp_path: Path):
+def test_web_worker_starts_site_and_stops_it_on_shutdown(monkeypatch, tmp_path: Path):
     config_path = initialize_home(tmp_path)
     events: list[str] = []
 
     class FakeWebServer:
         def __init__(self, _home, *, host: str, port: int):
-            pass
+            assert host == "0.0.0.0"
+            assert port == 8999
+            self.thread = SimpleNamespace(ident=1)
 
         def start(self):
             events.append("web:start")
 
         def stop(self):
             events.append("web:stop")
+
+    monkeypatch.setattr(worker, "WebServer", FakeWebServer)
+    monkeypatch.setattr(
+        worker.threading.Event,
+        "wait",
+        lambda self: events.append("web:wait"),
+    )
+
+    assert worker.run_web_worker(config_path) == 0
+    assert events == ["web:start", "web:wait", "web:stop"]
+
+
+def test_now_worker_runs_cycle_then_continues_scheduler(monkeypatch, tmp_path: Path):
+    config_path = initialize_home(tmp_path)
+    events: list[str] = []
 
     class FakeDailyService:
         def __init__(self, _config):
@@ -66,7 +76,6 @@ def test_now_worker_runs_cycle_then_continues_scheduler(monkeypatch, tmp_path: P
             events.append("schedule:run")
             shutdown_event.set()
 
-    monkeypatch.setattr(worker, "WebServer", FakeWebServer)
     monkeypatch.setitem(
         sys.modules,
         "lmcat.service",
@@ -74,12 +83,7 @@ def test_now_worker_runs_cycle_then_continues_scheduler(monkeypatch, tmp_path: P
     )
 
     assert worker.run_serve_worker(config_path, once=False, now=True) == 0
-    assert events == [
-        "web:start",
-        "cycle:run",
-        "schedule:run",
-        "web:stop",
-    ]
+    assert events == ["cycle:run", "schedule:run"]
 
 
 def test_now_worker_continues_scheduler_after_immediate_cycle_failure(
@@ -87,16 +91,6 @@ def test_now_worker_continues_scheduler_after_immediate_cycle_failure(
 ):
     config_path = initialize_home(tmp_path)
     events: list[str] = []
-
-    class FakeWebServer:
-        def __init__(self, _home, *, host: str, port: int):
-            pass
-
-        def start(self):
-            events.append("web:start")
-
-        def stop(self):
-            events.append("web:stop")
 
     class FakeDailyService:
         def __init__(self, _config):
@@ -113,7 +107,6 @@ def test_now_worker_continues_scheduler_after_immediate_cycle_failure(
     class FakeServiceError(RuntimeError):
         pass
 
-    monkeypatch.setattr(worker, "WebServer", FakeWebServer)
     monkeypatch.setitem(
         sys.modules,
         "lmcat.service",
@@ -121,12 +114,7 @@ def test_now_worker_continues_scheduler_after_immediate_cycle_failure(
     )
 
     assert worker.run_serve_worker(config_path, once=False, now=True) == 0
-    assert events == [
-        "web:start",
-        "cycle:failed",
-        "schedule:run",
-        "web:stop",
-    ]
+    assert events == ["cycle:failed", "schedule:run"]
 
 
 def test_benchmark_worker_command_carries_exec_env():

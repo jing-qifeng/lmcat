@@ -1,4 +1,4 @@
-"""The lmcat 0.2 website, served by ``lmcat serve``."""
+"""The lmcat 0.2 website, served by ``lmcat web``."""
 
 __all__ = ["create_app"]
 

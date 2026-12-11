@@ -32,7 +32,7 @@ _MEDIA = {
 
 
 def serve_site_app(home: Path) -> FastAPI:
-    """Build the site served by ``lmcat serve`` on its single web port.
+    """Build the site served by ``lmcat web`` on its single web port.
 
     Results come from the runtime database. HBM samples are real, not seeded.
     The monitor code is the installed ``lmcat.hbmm`` package. Its config and

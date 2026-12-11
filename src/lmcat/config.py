@@ -83,11 +83,13 @@ benchmark:
   extra_args: []
   source_repository: /workspace/lmcaches-daily/LMCache-Ascend
 
+web:
+  host: 0.0.0.0
+  port: 8999
+
 serve:
   schedule: "02:00"
   source_branch: main
-  web_host: 0.0.0.0
-  web_port: 8999
   uninstall_command:
     - pip
     - uninstall
@@ -135,11 +137,15 @@ class BenchmarkConfig:
 
 
 @dataclass(frozen=True)
+class WebConfig:
+    host: str = "0.0.0.0"
+    port: int = 8999
+
+
+@dataclass(frozen=True)
 class ServeConfig:
     schedule: str = "02:00"
     source_branch: str = "main"
-    web_host: str = "0.0.0.0"
-    web_port: int = 8999
     uninstall_command: tuple[str, ...] = (
         "pip",
         "uninstall",
@@ -162,6 +168,7 @@ class Config:
     home: Path
     vllm: VLLMConfig
     benchmark: BenchmarkConfig
+    web: WebConfig = field(default_factory=WebConfig)
     serve: ServeConfig = field(default_factory=ServeConfig)
 
 
@@ -365,6 +372,25 @@ def parse_benchmark(
     )
 
 
+def _web_config(root: dict[str, Any], serve_raw: dict[str, Any]) -> WebConfig:
+    """Read the site address. Older files keep it under ``serve``."""
+    if "web" in root and root["web"] is not None:
+        web_raw = _mapping(root["web"], "web")
+    else:
+        web_raw = {}
+    if "host" in web_raw:
+        host, host_name = web_raw["host"], "web.host"
+    else:
+        host = serve_raw.get("web_host", "0.0.0.0")
+        host_name = "serve.web_host" if "web_host" in serve_raw else "web.host"
+    if "port" in web_raw:
+        port, port_name = web_raw["port"], "web.port"
+    else:
+        port = serve_raw.get("web_port", 8999)
+        port_name = "serve.web_port" if "web_port" in serve_raw else "web.port"
+    return WebConfig(host=_host(host, host_name), port=_port(port, port_name))
+
+
 def load_config(path: Path | None = None) -> Config:
     """Load and validate a single lmcat YAML configuration."""
     config_path = (path or get_home() / "config.yaml").expanduser().resolve()
@@ -398,8 +424,6 @@ def load_config(path: Path | None = None) -> Config:
     serve = ServeConfig(
         schedule=_schedule(serve_raw.get("schedule", "02:00")),
         source_branch=str(serve_raw.get("source_branch", "main")),
-        web_host=_host(serve_raw.get("web_host", "0.0.0.0"), "serve.web_host"),
-        web_port=_port(serve_raw.get("web_port", 8999), "serve.web_port"),
         uninstall_command=_command(
             serve_raw.get(
                 "uninstall_command",
@@ -427,5 +451,6 @@ def load_config(path: Path | None = None) -> Config:
         home=config_path.parent,
         vllm=vllm,
         benchmark=benchmark,
+        web=_web_config(root, serve_raw),
         serve=serve,
     )
