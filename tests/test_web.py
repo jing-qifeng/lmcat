@@ -25,6 +25,7 @@ def test_serve_site_reads_live_results(monkeypatch, tmp_path: Path):
     assert captured["results_db"] == tmp_path / "lmcat.db"
     assert captured["hbm_config"] == tmp_path / "hbmm" / "config.yaml"
     assert captured["hbm_db"] == tmp_path / "hbmm" / "hbm.db"
+    assert captured["record_hbm"] is True
     text = (tmp_path / "hbmm" / "config.yaml").read_text(encoding="utf-8")
     assert text.rstrip().endswith("machines:")
     assert "name: hwb8" not in text

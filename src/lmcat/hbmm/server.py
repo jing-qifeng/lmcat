@@ -587,11 +587,12 @@ def _collection_enabled(config_path):
 
 
 class Collector(threading.Thread):
-    def __init__(self, store, config_store, demo=False):
+    def __init__(self, store, config_store, demo=False, record=True):
         super().__init__(name="collector", daemon=True)
         self.store = store
         self.config_store = config_store
         self.demo = demo
+        self.record = record
         self.stop_event = threading.Event()
         self._probe_source = None
         self._probe_source_mtime = None
@@ -610,7 +611,7 @@ class Collector(threading.Thread):
 
     def run(self):
         while not self.stop_event.is_set():
-            if not _collection_enabled(self.config_store.path):
+            if not self.record or not _collection_enabled(self.config_store.path):
                 self.stop_event.wait(2)
                 continue
             try:

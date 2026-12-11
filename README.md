@@ -91,10 +91,25 @@ lmcat init
 | `$LMCAT_HOME/lmcache-ascend_configs/lmca_config.yaml` | 写入 `vllm.env.LMCACHE_CONFIG_FILE` 的 LMCache 配置 |
 | `$LMCAT_HOME/logs/`、`run/`、`artifacts/` | 日志、进程状态、产物 |
 | `$LMCAT_HOME/lmcat.db` | 测试结果库。第一次写入结果时才出现 |
+| `$LMCAT_HOME/results-demo.db` | 演示用测试结果。`lmcat init` 从安装包复制，已存在则不覆盖 |
 | `$LMCAT_HOME/hbmm/config.yaml` | HBM 机器清单。网站第一次启动时生成，机器列表为空 |
 | `$LMCAT_HOME/hbmm/hbm.db` | HBM 采样库。第一次采集时出现 |
+| `$LMCAT_HOME/hbmm/hbm-demo.db` | 演示用 HBM 采样。同样在 init 时复制 |
 
-`config.yaml`、数据库和日志不要提交进 Git。
+运行目录里的 `config.yaml`、数据库和日志不要提交进 Git。安装包里的演示库会在 init 时复制过来。
+
+## 演示模式
+
+两份演示库随安装包发布。`lmcat init` 把它们放到运行目录，不替换 `lmcat.db` 和 `hbmm/hbm.db`。
+
+```bash
+lmcat demo results on     # 结果页、lmcat res、新的测试记录改用 results-demo.db
+lmcat demo results off    # 改回 lmcat.db
+lmcat demo hbm on         # 网站 HBM 改读 hbm-demo.db，采集不写入这份快照
+lmcat demo hbm off        # 改回 hbmm/hbm.db
+```
+
+已经在跑的 `lmcat web` 要重启后才换库。结果演示库是先前 16 个 LMCache-Ascend 提交的 prefix-repetition 对比，定速和饱和各 16 条。HBM 演示库是本机已部署监控的采样快照，机器名为 hwb8、hwb12、hwb25、hwb137。配置里的机器名要一致，页面才会画出这些采样。
 
 ## 填写主配置
 

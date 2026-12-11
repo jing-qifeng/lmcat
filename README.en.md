@@ -92,10 +92,25 @@ This creates:
 | `$LMCAT_HOME/lmcache-ascend_configs/lmca_config.yaml` | LMCache config referenced by `vllm.env.LMCACHE_CONFIG_FILE` |
 | `$LMCAT_HOME/logs/`, `run/`, `artifacts/` | Logs, process state, artifacts |
 | `$LMCAT_HOME/lmcat.db` | Test-result database. Created on the first recorded result |
+| `$LMCAT_HOME/results-demo.db` | Demo test results. `lmcat init` copies this from the package and does not overwrite an existing file |
 | `$LMCAT_HOME/hbmm/config.yaml` | HBM machine list. Created on the first site start, with no machines |
 | `$LMCAT_HOME/hbmm/hbm.db` | HBM samples. Created on the first collection |
+| `$LMCAT_HOME/hbmm/hbm-demo.db` | Demo HBM samples. Copied at init, same as the results snapshot |
 
-Do not commit `config.yaml`, the databases, or the logs.
+Do not commit `config.yaml`, databases, or logs from the runtime directory. The packaged demo databases are copied in at init.
+
+## Demo mode
+
+Both demo databases ship in the package. `lmcat init` places them in the runtime directory and leaves `lmcat.db` and `hbmm/hbm.db` alone.
+
+```bash
+lmcat demo results on     # results page, lmcat res, and new runs use results-demo.db
+lmcat demo results off    # back to lmcat.db
+lmcat demo hbm on         # the site reads hbm-demo.db; collection does not write into it
+lmcat demo hbm off        # back to hbmm/hbm.db
+```
+
+Restart a running `lmcat web` before the switch takes effect. The results snapshot is the earlier prefix-repetition comparison of 16 LMCache-Ascend commits, with 16 steady runs and 16 saturation runs. The HBM snapshot is samples from the deployed monitor for hwb8, hwb12, hwb25, and hwb137. The site draws those samples only when the config lists the same machine names.
 
 ## Fill in the main config
 

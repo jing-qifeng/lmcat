@@ -4,6 +4,8 @@ __pycache__/
 .ruff_cache/
 *.py[cod]
 *.db
+!src/lmcat/demo/results-demo.db
+!src/lmcat/demo/hbm-demo.db
 *.xlsx
 dist/
 build/

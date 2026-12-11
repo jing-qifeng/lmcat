@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from rich.console import Console
@@ -26,6 +26,15 @@ from lmcat.cases import (
     unset_default_case,
 )
 from lmcat.config import Config, ConfigError, initialize_home, load_config
+from lmcat.demo import (
+    DemoError,
+    describe_hbm_snapshot,
+    hbm_database,
+    install_demo_databases,
+    results_database,
+    set_hbm_demo,
+    set_results_demo,
+)
 from lmcat.execenv import (
     ExecEnvError,
     add_exec_env,
@@ -63,6 +72,10 @@ res_app = typer.Typer(
 )
 env_app = typer.Typer(help="Manage machines and containers that can run tests.")
 hbmm_app = typer.Typer(help="Manage the HBM monitor.")
+demo_app = typer.Typer(
+    help="Point results or HBM at the packaged demo database.",
+    no_args_is_help=True,
+)
 app.add_typer(vllm_app, name="vllm")
 app.add_typer(serve_app, name="serve")
 app.add_typer(web_app, name="web")
@@ -70,6 +83,7 @@ app.add_typer(bench_app, name="bench")
 app.add_typer(res_app, name="res")
 app.add_typer(env_app, name="env")
 app.add_typer(hbmm_app, name="hbmm")
+app.add_typer(demo_app, name="demo")
 
 ExecEnvOption = Annotated[
     str | None,
@@ -127,7 +141,7 @@ def _config(ctx: typer.Context) -> Config:
 
 
 def _repository(config: Config) -> ResultRepository:
-    return ResultRepository(config.home / "lmcat.db")
+    return ResultRepository(results_database(config.home))
 
 
 @hbmm_app.command("start")
@@ -153,10 +167,67 @@ def init_command() -> None:
     """Create $LMCAT_HOME/config.yaml and the runtime directory layout."""
     try:
         path = initialize_home(get_home())
-    except ConfigError as exc:
+        results_path, hbm_path = install_demo_databases(get_home())
+    except (ConfigError, DemoError) as exc:
         _fail(str(exc))
     typer.echo(f"Created {path}")
+    typer.echo(f"Demo results: {results_path}")
+    typer.echo(f"Demo HBM: {hbm_path}")
     typer.echo("Edit the vLLM and benchmark settings before running lmcat.")
+
+
+def _apply_demo_switch(kind: str, state: str) -> None:
+    enabled = state == "on"
+    home = get_home()
+    try:
+        if kind == "results":
+            set_results_demo(home, enabled)
+            path = results_database(home)
+        else:
+            set_hbm_demo(home, enabled)
+            path = hbm_database(home)
+    except DemoError as exc:
+        _fail(str(exc))
+    if kind == "results" and enabled:
+        typer.echo("Results database is the demo snapshot.")
+        typer.echo(f"Database: {path}")
+        typer.echo("lmcat res, the site, and new benchmark runs use this file.")
+    elif kind == "results":
+        typer.echo("Results database is the live database.")
+        typer.echo(f"Database: {path}")
+    elif enabled:
+        typer.echo("HBM database is the demo snapshot.")
+        typer.echo(f"Database: {path}")
+        typer.echo("The site reads this file. Collection does not write into it.")
+        summary = describe_hbm_snapshot(path)
+        if summary:
+            typer.echo(summary)
+    else:
+        typer.echo("HBM database is the live database.")
+        typer.echo(f"Database: {path}")
+    typer.echo("Restart lmcat web to apply this to a running site.")
+
+
+@demo_app.command("results")
+def demo_results(
+    state: Annotated[
+        Literal["on", "off"],
+        typer.Argument(help="on uses results-demo.db. off uses lmcat.db."),
+    ],
+) -> None:
+    """Point benchmark results at the demo snapshot or the live database."""
+    _apply_demo_switch("results", state)
+
+
+@demo_app.command("hbm")
+def demo_hbm(
+    state: Annotated[
+        Literal["on", "off"],
+        typer.Argument(help="on uses hbm-demo.db. off uses hbmm/hbm.db."),
+    ],
+) -> None:
+    """Point HBM samples at the demo snapshot or the live database."""
+    _apply_demo_switch("hbm", state)
 
 
 def _start_serve(ctx: typer.Context, *, once: bool, now: bool = False) -> None:

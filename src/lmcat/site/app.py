@@ -12,6 +12,7 @@ from typing import Annotated
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
+from lmcat.demo import hbm_database, hbm_demo_enabled, results_database
 from lmcat.hbmm import ensure_runtime, local_machine_spec, package_dir
 from lmcat.hbmm.setup import begin as start_setup
 from lmcat.hbmm.setup import status as setup_status
@@ -34,17 +35,21 @@ _MEDIA = {
 def serve_site_app(home: Path) -> FastAPI:
     """Build the site served by ``lmcat web`` on its single web port.
 
-    Results come from the runtime database. HBM samples are real, not seeded.
-    The monitor code is the installed ``lmcat.hbmm`` package. Its config and
-    sample database live under ``home / "hbmm"``.
+    Results come from ``lmcat.db`` unless ``lmcat demo results on`` selected
+    the demo snapshot. HBM samples come from ``hbmm/hbm.db``, or from
+    ``hbmm/hbm-demo.db`` when that switch is on. Collection does not write
+    into the snapshot. The monitor code is the installed ``lmcat.hbmm``
+    package. Its config lives under ``home / "hbmm"``.
     """
-    hbm_config, hbm_db = ensure_runtime(home)
+    hbm_config, _live_hbm = ensure_runtime(home)
+    snapshot = hbm_demo_enabled(home)
     return create_app(
         demo=False,
         mock_results=False,
         hbm_config=hbm_config,
-        hbm_db=hbm_db,
-        results_db=home / "lmcat.db",
+        hbm_db=hbm_database(home),
+        results_db=results_database(home),
+        record_hbm=not snapshot,
     )
 
 
@@ -73,6 +78,7 @@ def create_app(
     results_db: Path,
     mock_results: bool = True,
     seed_hours: float = 24,
+    record_hbm: bool = True,
 ) -> FastAPI:
     """Build the site. HBM collection stays inside this process.
 
@@ -87,7 +93,7 @@ def create_app(
         hbm.seed_demo(store, config_store.get(), seed_hours)
     if mock_results:
         seed_demo_results(results_db)
-    collector = hbm.Collector(store, config_store, demo=demo)
+    collector = hbm.Collector(store, config_store, demo=demo, record=record_hbm)
     monitor = hbm.App(store, config_store, demo=demo)
     static_dir = Path(__file__).resolve().parent / "static"
     hbm_static = service_dir / "static"

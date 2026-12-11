@@ -28,6 +28,7 @@ def test_root_help_lists_command_groups():
     assert "serve" in result.stdout
     assert "web" in result.stdout
     assert "hbmm" in result.stdout
+    assert "demo" in result.stdout
 
 
 def test_each_command_group_has_detailed_help():
@@ -47,6 +48,9 @@ def test_each_command_group_has_detailed_help():
         ["hbmm", "--help"],
         ["hbmm", "start", "--help"],
         ["hbmm", "stop", "--help"],
+        ["demo", "--help"],
+        ["demo", "results", "--help"],
+        ["demo", "hbm", "--help"],
     ):
         result = runner.invoke(app, arguments)
         assert result.exit_code == 0, result.stdout

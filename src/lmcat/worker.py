@@ -12,6 +12,7 @@ from pathlib import Path
 from lmcat.benchmark import BenchmarkError, create_runner
 from lmcat.cases import CaseError, apply_case, resolve_case
 from lmcat.config import ConfigError, load_config
+from lmcat.demo import results_database
 from lmcat.execenv import ExecEnvError, resolve_exec_env
 from lmcat.executor import ExecError
 from lmcat.process import ProcessError, VLLMProcessManager
@@ -113,7 +114,7 @@ def run_benchmark_worker(
                         )
                     else:
                         vllm.start(config.vllm, wait=True)
-        repository = ResultRepository(config.home / "lmcat.db")
+        repository = ResultRepository(results_database(config.home))
         create_runner(config, repository).run(
             record=mode != "busy",
             managed_session=True,

@@ -18,6 +18,7 @@ from lmcat.bench_process import (
 )
 from lmcat.benchmark import detect_lmcache_version
 from lmcat.config import Config
+from lmcat.demo import results_database
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository, RunStart
 from lmcat.worker import benchmark_worker_command
@@ -159,7 +160,7 @@ class DailyService:
         if source is None and git_repository is None:
             raise ServiceError("benchmark.source_repository is required by lmcat serve")
         self.config = config
-        self.repository = repository or ResultRepository(config.home / "lmcat.db")
+        self.repository = repository or ResultRepository(results_database(config.home))
         self.git = git_repository or GitRepository(
             source,
             branch=config.serve.source_branch,  # type: ignore[arg-type]

@@ -29,6 +29,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["src/lmcat"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"src/lmcat/demo/results-demo.db" = "lmcat/demo/results-demo.db"
+"src/lmcat/demo/hbm-demo.db" = "lmcat/demo/hbm-demo.db"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
