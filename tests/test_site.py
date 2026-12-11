@@ -62,6 +62,51 @@ def test_demo_site_serves_hbm_and_results(tmp_path):
         assert 'id="add-machine"' not in hbm.text
 
 
+def test_empty_board_offers_local_enrollment(monkeypatch, tmp_path):
+    from lmcat.hbmm import ensure_runtime
+
+    monkeypatch.setattr(
+        "lmcat.site.app.local_machine_spec",
+        lambda: {"name": "this-host", "ip": "192.0.2.10", "user": "jqf", "local": True},
+    )
+    started = []
+    monkeypatch.setattr(
+        "lmcat.site.app.start_setup",
+        lambda machine, _cfg: started.append(machine)
+        or {"state": "ready", "detail": "本机直接采集"},
+    )
+    config, db = ensure_runtime(tmp_path)
+    app = create_app(
+        demo=False,
+        mock_results=False,
+        hbm_config=config,
+        hbm_db=db,
+        results_db=tmp_path / "lmcat.db",
+    )
+    with TestClient(app) as client:
+        page = client.get("/hbm/")
+        assert page.status_code == 200
+        assert "Internal Server Error" not in page.text
+        assert "还没有纳管机器" in page.text
+        assert "添加本机" in page.text
+        created = client.post("/api/machines/local")
+        assert created.status_code == 201
+        body = created.json()["machine"]
+        assert body["local"] is True
+        assert body["name"] == "this-host"
+        assert started[0]["local"] is True
+        again = client.post("/api/machines/local")
+        assert again.status_code == 400
+        state = client.get("/api/state").json()
+        assert state["collecting"] is True
+        assert state["selected"]["name"] == "this-host"
+        removed = client.delete("/api/machines/this-host")
+        assert removed.status_code == 200
+        empty = client.get("/api/state").json()
+        assert empty["machines"] == []
+        assert empty["selected"] is None
+
+
 def test_site_starts_before_any_machine_is_added(tmp_path):
     from lmcat.hbmm import ensure_runtime
 
@@ -138,13 +183,13 @@ def test_add_machine_keeps_the_rest_of_the_config(tmp_path):
                 "ip": "192.168.0.19",
                 "external_ip": "203.0.113.19",
                 "user": "jqf",
-                "local": True,
+                "local": False,
                 "agent_group": "HwHiAiUser",
             },
         )
         assert edited.status_code == 200
         assert edited.json()["machine"]["ip"] == "192.168.0.19"
-        assert edited.json()["machine"]["local"] is True
+        assert edited.json()["machine"]["local"] is False
         after_edit = [
             item["name"] for item in client.get("/api/machines").json()["machines"]
         ]

@@ -113,14 +113,14 @@ Edit `$LMCAT_HOME/config.yaml`. For deployment, point the following at this mach
 
 ## HBM monitor
 
-`lmcat hbmm` is the entry for this service. `start` and `stop` are placeholders and do not launch or stop a process. The sampler still runs inside `lmcat serve`.
+`lmcat serve` opens the site. Collection is on by default. These commands switch it without restarting the site:
 
 ```bash
-lmcat hbmm start
 lmcat hbmm stop
+lmcat hbmm start
 ```
 
-Add machines and initialize their environment on the HBM page: open `/hbm/` and use Manage machines. The first time the site starts, it writes `$LMCAT_HOME/hbmm/config.yaml` from the packaged example with an empty machine list. Install does not copy `agent.py` or `probe.py` onto target machines.
+With no machines enrolled, the HBM page is the enrollment screen. Add this host in one click, or enter another machine. Setup runs after the machine is saved: this host is sampled directly, and other hosts then receive the collector agent. Install does not copy scripts onto target machines.
 
 Mark `local: true` only on the machine that actually runs `lmcat serve`. The sampler re-reads the file every round.
 

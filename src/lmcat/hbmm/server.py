@@ -187,6 +187,8 @@ def normalize_machine(payload, existing):
     if group and not _MACHINE_USER.fullmatch(group):
         raise ValueError("agent 附加组不合法")
     local = _as_bool(payload.get("local"))
+    if local and any(machine.get("local") for machine in existing):
+        raise ValueError("本机已经在列表里")
     for machine in existing:
         if machine["name"] == name:
             raise ValueError("机器名已存在：%s" % name)
@@ -262,7 +264,7 @@ def _yaml_machine_block(record):
 
 
 def _yaml_with_machines(text, records):
-    match = re.search(r"(?m)^machines:[ \t]*(?:#.*)?$", text)
+    match = re.search(r"(?m)^machines:[ \t]*(?:\[\]|#.*)?[ \t]*$", text)
     if match is None:
         raise ValueError("配置里没有 machines 段")
     prefix = text[: match.start()]
@@ -350,8 +352,6 @@ def delete_machine(path, name):
     existing = load_config(path)["machines"]
     if not any(item["name"] == name for item in existing):
         raise LookupError(f"没有这台机器：{name}")
-    if len(existing) <= 1:
-        raise ValueError("至少保留一台机器")
     records = [machine_record(item) for item in existing if item["name"] != name]
     _write_machines(path, records)
 
@@ -579,6 +579,13 @@ def ssh_agent_json(machine, cfg, flag="--dump"):
     return payload
 
 
+def _collection_enabled(config_path):
+    """Missing collector.json means collection is on."""
+    from lmcat.hbmm import collection_enabled_for_config
+
+    return collection_enabled_for_config(config_path)
+
+
 class Collector(threading.Thread):
     def __init__(self, store, config_store, demo=False):
         super().__init__(name="collector", daemon=True)
@@ -603,6 +610,9 @@ class Collector(threading.Thread):
 
     def run(self):
         while not self.stop_event.is_set():
+            if not _collection_enabled(self.config_store.path):
+                self.stop_event.wait(2)
+                continue
             try:
                 cfg = self.config_store.get()
             except Exception:
@@ -822,6 +832,7 @@ class App:
                 "today": time.strftime("%Y-%m-%d", time.localtime(now)),
                 "machines": [],
                 "selected": None,
+                "collecting": _collection_enabled(self.config_store.path),
             }
 
         latest = self.store.latest(selected["name"])
@@ -855,6 +866,7 @@ class App:
             "agent_port": cfg["agent"]["port"],
             "today": time.strftime("%Y-%m-%d", time.localtime(now)),
             "machines": summaries,
+            "collecting": _collection_enabled(self.config_store.path),
             "selected": {
                 "name": selected["name"],
                 "label": selected["label"],

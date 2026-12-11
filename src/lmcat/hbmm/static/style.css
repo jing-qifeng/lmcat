@@ -125,6 +125,30 @@ body {
   letter-spacing: 0.04em;
 }
 
+.primary-btn {
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 16px;
+  background: #2f6fed;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.primary-btn:hover { background: #3d7cf5; }
+.primary-btn:disabled { opacity: 0.55; cursor: default; }
+
+.setup {
+  margin-top: 28px;
+  padding: 36px 28px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+}
+.setup h2 { margin: 0 0 8px; font-size: 22px; }
+.setup p { margin: 0; color: var(--muted); max-width: 42em; }
+.setup-actions { display: flex; gap: 10px; margin-top: 18px; }
+#setup-status { margin-top: 14px; }
+
 .ghost-btn {
   border: 1px solid var(--line-2);
   background: #101827;

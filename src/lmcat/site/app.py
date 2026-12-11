@@ -12,7 +12,9 @@ from typing import Annotated
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
-from lmcat.hbmm import ensure_runtime, package_dir
+from lmcat.hbmm import ensure_runtime, local_machine_spec, package_dir
+from lmcat.hbmm.setup import begin as start_setup
+from lmcat.hbmm.setup import status as setup_status
 from lmcat.results import ResultRepository
 from lmcat.site.demo_results import seed_demo_results
 
@@ -80,10 +82,9 @@ def create_app(
     service_dir = package_dir()
     hbm = _load_hbm(service_dir)
     config_store = hbm.ConfigStore(str(hbm_config))
-    config = config_store.get()
     store = hbm.Store(str(hbm_db))
     if demo:
-        hbm.seed_demo(store, config, seed_hours)
+        hbm.seed_demo(store, config_store.get(), seed_hours)
     if mock_results:
         seed_demo_results(results_db)
     collector = hbm.Collector(store, config_store, demo=demo)
@@ -136,16 +137,41 @@ def create_app(
             status_code=status_code,
         )
 
+    def _with_setup(machine: dict) -> dict:
+        public = hbm.public_machine(machine)
+        public["setup"] = setup_status(str(machine["name"]))
+        return public
+
+    def _after_add(machine: dict) -> JSONResponse:
+        cfg = config_store.get()
+        saved = next(
+            item for item in cfg["machines"] if item["name"] == machine["name"]
+        )
+        setup = start_setup(saved, cfg)
+        public = hbm.public_machine(saved)
+        public["setup"] = setup
+        return JSONResponse({"ok": True, "machine": public}, status_code=201)
+
     @app.get("/api/machines")
     def machines() -> dict[str, list[dict[str, object]]]:
         cfg = config_store.get()
-        return {"machines": [hbm.public_machine(item) for item in cfg["machines"]]}
+        return {"machines": [_with_setup(item) for item in cfg["machines"]]}
+
+    @app.post("/api/machines/local", status_code=201)
+    def create_local_machine() -> JSONResponse:
+        try:
+            machine = hbm.add_machine(config_store.path, local_machine_spec())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _after_add(machine)
 
     @app.post("/api/machines", status_code=201)
     def create_machine(payload: Annotated[dict[str, object], Body()]) -> JSONResponse:
-        return _machine_response(
-            hbm.add_machine, config_store.path, payload, status_code=201
-        )
+        try:
+            machine = hbm.add_machine(config_store.path, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _after_add(machine)
 
     @app.put("/api/machines/{name}")
     def replace_machine(
@@ -163,7 +189,16 @@ def create_app(
         machine: str | None = None,
         date: str | None = None,
     ) -> JSONResponse:
-        return JSONResponse(monitor.build_state(machine, date))
+        try:
+            payload = monitor.build_state(machine, date)
+        except Exception as exc:  # noqa: BLE001
+            payload = {
+                "machines": [],
+                "selected": None,
+                "collecting": True,
+                "error": str(exc),
+            }
+        return JSONResponse(payload)
 
     @app.get("/api/runs")
     def runs(

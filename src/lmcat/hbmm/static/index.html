@@ -33,35 +33,19 @@
     </div>
   </header>
 
-  <nav class="machines" id="machines" aria-label="选择机器"></nav>
-
-  <dialog id="manage-machines" class="manage-dialog">
-    <div class="manage-body">
-      <div class="manage-head">
-        <h2>管理机器</h2>
-        <button type="button" id="manage-close" class="ghost-btn">关闭</button>
-      </div>
-      <p class="hint">顺序与页面上的机器按钮一致。改动写入监控配置，下一轮采集生效。远程机器仍要部署采集 agent。</p>
-      <div id="manage-list"></div>
-      <p id="manage-error" class="form-error hidden"></p>
-      <form id="machine-form" class="add-form hidden">
-        <h3 id="machine-form-title">添加机器</h3>
-        <label>名字<input name="name" required autocomplete="off" placeholder="hwb99"></label>
-        <label>内网地址<input name="ip" required autocomplete="off" placeholder="192.168.0.0" inputmode="decimal"></label>
-        <label>公网地址<input name="external_ip" autocomplete="off" placeholder="可选" inputmode="decimal"></label>
-        <label>SSH 用户<input name="user" value="jqf" autocomplete="off"></label>
-        <label>agent 附加组<input name="agent_group" autocomplete="off" placeholder="DCMI 报 -8005 时填 HwHiAiUser"></label>
-        <label class="check"><input name="local" type="checkbox">本机直接采集，不部署 agent</label>
-        <div class="add-actions">
-          <button type="button" id="machine-form-cancel" class="ghost-btn">取消</button>
-          <button type="submit" id="machine-form-submit" class="ghost-btn">添加</button>
-        </div>
-      </form>
-      <div class="add-actions">
-        <button type="button" id="manage-add" class="ghost-btn">添加机器</button>
-      </div>
+  <section id="setup" class="setup">
+    <h2>还没有纳管机器</h2>
+    <p id="setup-lead">采集默认开着。添加一台机器后才会初始化环境并开始采样。</p>
+    <div class="setup-actions">
+      <button type="button" id="add-local" class="primary-btn">添加本机</button>
+      <button type="button" id="setup-add" class="ghost-btn">添加其他机器</button>
     </div>
-  </dialog>
+    <p id="setup-status" class="hint"></p>
+  </section>
+
+  <div id="monitor-body" class="hidden">
+
+  <nav class="machines" id="machines" aria-label="选择机器"></nav>
 
   <div id="banner" class="banner hidden"></div>
 
@@ -102,6 +86,36 @@
     </div>
     <div class="heat-wrap" id="heat-daily"></div>
   </section>
+
+  </div>
+
+  <dialog id="manage-machines" class="manage-dialog">
+    <div class="manage-body">
+      <div class="manage-head">
+        <h2>管理机器</h2>
+        <button type="button" id="manage-close" class="ghost-btn">关闭</button>
+      </div>
+      <p class="hint">添加之后才会初始化采集环境。本机直接采样；其他机器会部署采集 agent。</p>
+      <div id="manage-list"></div>
+      <p id="manage-error" class="form-error hidden"></p>
+      <form id="machine-form" class="add-form hidden">
+        <h3 id="machine-form-title">添加机器</h3>
+        <label>名字<input name="name" required autocomplete="off" placeholder="hwb99"></label>
+        <label>内网地址<input name="ip" required autocomplete="off" placeholder="192.168.0.0" inputmode="decimal"></label>
+        <label>公网地址<input name="external_ip" autocomplete="off" placeholder="可选" inputmode="decimal"></label>
+        <label>SSH 用户<input name="user" value="jqf" autocomplete="off"></label>
+        <label>agent 附加组<input name="agent_group" autocomplete="off" placeholder="DCMI 报 -8005 时填 HwHiAiUser"></label>
+        <label class="check"><input name="local" type="checkbox">本机直接采集，不部署 agent</label>
+        <div class="add-actions">
+          <button type="button" id="machine-form-cancel" class="ghost-btn">取消</button>
+          <button type="submit" id="machine-form-submit" class="ghost-btn">添加</button>
+        </div>
+      </form>
+      <div class="add-actions">
+        <button type="button" id="manage-add" class="ghost-btn">添加机器</button>
+      </div>
+    </div>
+  </dialog>
 
   <footer class="foot">
     <span>数据源 DCMI · 每 <b id="foot-interval">60</b> 秒采集 · 保留 <b id="foot-retention">30</b> 天</span>

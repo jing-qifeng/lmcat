@@ -34,6 +34,7 @@ from lmcat.execenv import (
     remove_exec_env,
     show_exec_env,
 )
+from lmcat.hbmm import set_collection_enabled
 from lmcat.paths import get_home
 from lmcat.process import ProcessError, VLLMProcessManager
 from lmcat.results import ResultRepository
@@ -128,14 +129,20 @@ def _repository(config: Config) -> ResultRepository:
 
 @hbmm_app.command("start")
 def hbmm_start() -> None:
-    """Start the HBM monitor. Placeholder."""
-    typer.echo("lmcat hbmm start is not implemented yet.")
+    """Turn HBM collection on. It is already on after install."""
+    path = set_collection_enabled(get_home(), True)
+    typer.echo("HBM collection is on.")
+    typer.echo(f"State: {path}")
+    typer.echo("A running lmcat serve applies this within a few seconds.")
 
 
 @hbmm_app.command("stop")
 def hbmm_stop() -> None:
-    """Stop the HBM monitor. Placeholder."""
-    typer.echo("lmcat hbmm stop is not implemented yet.")
+    """Turn HBM collection off. The site stays up."""
+    path = set_collection_enabled(get_home(), False)
+    typer.echo("HBM collection is off.")
+    typer.echo(f"State: {path}")
+    typer.echo("A running lmcat serve applies this within a few seconds.")
 
 
 @app.command("init")

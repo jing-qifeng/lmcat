@@ -112,14 +112,14 @@ lmcat init
 
 ## HBM 监控
 
-服务入口是 `lmcat hbmm`。`start` 和 `stop` 目前是占位，不会拉起或停止进程。采集线程仍由 `lmcat serve` 带起。
+`lmcat serve` 打开网站。采集默认就是开的，用下面两条开关，不必重启网站：
 
 ```bash
-lmcat hbmm start
 lmcat hbmm stop
+lmcat hbmm start
 ```
 
-机器和环境初始化在网站的 HBM 页里做：打开 `/hbm/`，用「管理机器」添加。第一次打开网站时，`$LMCAT_HOME/hbmm/config.yaml` 由安装包里的示例生成，机器列表是空的。安装阶段不往目标机拷贝 `agent.py` 或 `probe.py`。
+还没有机器时，HBM 页是纳管入口，不是一张空的监控图。可以一键添加本机，或填写其他机器。机器写进配置之后才初始化：本机直接采样，其他机器再部署采集 agent。安装阶段不往目标机拷贝脚本。
 
 `local: true` 只能标在实际运行 `lmcat serve` 的那一台。增删机器后，采集线程下一轮会重读配置。
 

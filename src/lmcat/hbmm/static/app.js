@@ -79,27 +79,32 @@ function hbmText(chips) {
   return text;
 }
 
+function showSetup(data) {
+  el('setup').classList.remove('hidden');
+  el('monitor-body').classList.add('hidden');
+  el('setup-lead').textContent = data && data.collecting === false
+    ? '采集已停止。添加机器后，执行 lmcat hbmm start 才会开始采样。'
+    : '采集默认开着。添加一台机器后才会初始化环境并开始采样。';
+}
+
+function showMonitor() {
+  el('setup').classList.add('hidden');
+  el('monitor-body').classList.remove('hidden');
+}
+
 function render(data) {
   const sel = data.selected;
   if (!sel) {
-    el('subtitle').textContent =
-      `Ascend · 0 台 · 每 ${data.refresh_seconds}s 采集`
-      + (data.demo ? ' · 演示数据' : '');
-    renderMachines([], '');
+    showSetup(data);
+    el('subtitle').textContent = data.collecting === false ? '采集已停止' : '等待纳管机器';
     el('banner').classList.add('hidden');
-    el('banner').textContent = '';
-    el('stats').innerHTML = '';
-    el('card-grid').innerHTML = '<div class="empty-state">还没有机器。打开「管理机器」添加。</div>';
-    el('heat-history').innerHTML = '';
-    el('heat-daily').innerHTML = '';
-    el('hist-min').textContent = data.history_minutes;
-    el('foot-interval').textContent = data.refresh_seconds;
-    el('foot-retention').textContent = data.retention_days;
-    el('foot-stamp').textContent = `后端时间 ${timeOf(data.now)}`;
-    el('snapshot-time').textContent = '暂无采集数据';
-    setLive(data.demo ? '演示模式' : '实时', false);
+    if (data.refresh_seconds) el('foot-interval').textContent = data.refresh_seconds;
+    if (data.retention_days) el('foot-retention').textContent = data.retention_days;
+    if (data.now) el('foot-stamp').textContent = `后端时间 ${timeOf(data.now)}`;
+    setLive(data.collecting === false ? '采集已停止' : '等待纳管', data.collecting === false);
     return;
   }
+  showMonitor();
   el('subtitle').textContent =
     `Ascend · ${data.machines.length} 台 · ${totalCards(data.machines)} 张卡`
     + ` · ${totalChips(data.machines)} 芯片 · 每 ${data.refresh_seconds}s 采集`
@@ -121,7 +126,13 @@ function render(data) {
   renderHistory(sel);
   renderDaily(sel, data);
   syncDateInput(data);
-  setLive(data.demo ? '演示模式' : '实时', false);
+  if (data.collecting === false) {
+    el('banner').textContent = '采集已停止。执行 lmcat hbmm start 后会在几秒内恢复。';
+    el('banner').classList.remove('hidden');
+    setLive('采集已停止', true);
+  } else {
+    setLive(data.demo ? '演示模式' : '实时', false);
+  }
 }
 
 function renderMachines(machines, activeName) {
@@ -335,11 +346,12 @@ async function load() {
       localStorage.removeItem('hbm.machine');
     }
     render(data);
+    if (data.error) el('setup-status').textContent = data.error;
   } catch (err) {
     state.error = err;
+    showSetup(null);
     setLive('服务不可用', true);
-    el('banner').textContent = `无法获取数据：${err.message}，稍后自动重试`;
-    el('banner').classList.remove('hidden');
+    el('setup-status').textContent = `看板暂时打不开：${err.message}`;
   } finally {
     state.loading = false;
     schedule();
@@ -407,6 +419,7 @@ function renderManageList(machines) {
     if (machine.external_ip) bits.push(`外网 ${machine.external_ip}`);
     bits.push(machine.user || 'jqf');
     if (machine.local) bits.push('本机直接采集');
+    if (machine.setup && machine.setup.detail) bits.push(machine.setup.detail);
     if (machine.agent_group) bits.push(machine.agent_group);
     meta.textContent = bits.join(' · ');
     main.append(name, meta);
@@ -431,6 +444,28 @@ async function refreshManageList() {
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(payload.detail || payload.error || ('HTTP ' + res.status));
   renderManageList(payload.machines || []);
+}
+
+async function addLocal() {
+  const button = el('add-local');
+  button.disabled = true;
+  el('setup-status').textContent = '正在添加本机…';
+  try {
+    const res = await fetch('/api/machines/local', { method: 'POST' });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      el('setup-status').textContent = payload.detail || payload.error || ('HTTP ' + res.status);
+      return;
+    }
+    const detail = payload.machine.setup ? payload.machine.setup.detail : '';
+    el('setup-status').textContent = detail || '本机已加入';
+    state.machine = payload.machine.name;
+    load();
+  } catch (err) {
+    el('setup-status').textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function openManage() {
@@ -522,6 +557,8 @@ function bindEvents() {
   const machineForm = el('machine-form');
   const manageError = el('manage-error');
   el('manage-btn').addEventListener('click', () => openManage());
+  el('add-local').addEventListener('click', () => addLocal());
+  el('setup-add').addEventListener('click', () => openManage().then(() => showMachineForm(null)));
   el('manage-close').addEventListener('click', () => manageDialog.close());
   el('manage-add').addEventListener('click', () => showMachineForm(null));
   el('machine-form-cancel').addEventListener('click', () => hideMachineForm());

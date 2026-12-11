@@ -51,14 +51,23 @@ def test_each_command_group_has_detailed_help():
         assert "Options" in result.stdout
 
 
-def test_hbmm_start_and_stop_are_placeholders():
-    start = runner.invoke(app, ["hbmm", "start"])
-    stop = runner.invoke(app, ["hbmm", "stop"])
+def test_hbmm_start_and_stop_toggle_collection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    from lmcat.hbmm import collection_enabled
 
-    assert start.exit_code == 0
-    assert "not implemented yet" in start.stdout
+    monkeypatch.setenv("LMCAT_HOME", str(tmp_path))
+
+    assert collection_enabled(tmp_path) is True
+    stop = runner.invoke(app, ["hbmm", "stop"])
     assert stop.exit_code == 0
-    assert "not implemented yet" in stop.stdout
+    assert "is off" in stop.stdout
+    assert collection_enabled(tmp_path) is False
+
+    start = runner.invoke(app, ["hbmm", "start"])
+    assert start.exit_code == 0
+    assert "is on" in start.stdout
+    assert collection_enabled(tmp_path) is True
 
 
 def test_init_creates_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
