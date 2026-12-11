@@ -1,0 +1,100 @@
+flowchart LR
+  subgraph leftSide["左"]
+    direction TB
+
+    subgraph cluster["集群"]
+      direction LR
+      master["master<br/>115.120.90.25<br/>hwb25"]
+      workers["worker<br/>115.120.85.137 · hwb137<br/>115.120.47.8 · hwb8<br/>115.120.117.12 · hwb12"]
+    end
+
+    subgraph npu["NPU Monitor"]
+      direction TB
+      dcmi["DcMI 采集脚本"]
+      sql["SQLiteDB<br/>占用率数据"]
+      npuWeb["Web Server ★<br/>现存，但可能需要重构"]
+      mcp["MCP Server ★"]
+      tools["tool list<br/>get_free_npu(timeout, continuous) ★ 必须有<br/>get_statistic(timeinterval)<br/>… 还有一些，留着和其他人或与 AI 一起想"]
+      dcmi -->|"每分钟 1 次"| sql
+      sql --> npuWeb
+      sql --> mcp
+      mcp --> tools
+    end
+
+    subgraph pages["Web Pages"]
+      direction TB
+      hbmPage["HBM 监控页<br/>现存，可能需调整"]
+      lmcatPage["lmcat 统计看台"]
+      oneSite["一个网站，多个页面"]
+      hbmPage --- oneSite
+      lmcatPage --- oneSite
+    end
+
+    subgraph repos["GitHub Repos"]
+      direction LR
+      lmc["LMCache"]
+      lmca["LMCache-Ascend"]
+      future["and Other Repos<br/>Maybe in the future"]
+    end
+
+    subgraph harness["DeepSeek Harness"]
+      direction TB
+      super["dsh-session-superagent"]
+      main["main session"]
+      super -->|"event evoke"| main
+      main --> ws25["worker-session"]
+      main --> ws8["worker-session"]
+      main --> ws12["worker-session"]
+      main --> ws137["worker-session"]
+      ws25 --> box25["hwb25<br/>container on hwb25"]
+      ws8 -->|"dsh-remote"| box8["hwb8<br/>or docker container on it"]
+      ws12 -->|"dsh-remote"| box12["hwb12<br/>or docker container on it"]
+      ws137 -->|"dsh-remote"| boxLast["hwb137<br/>or docker container on it"]
+    end
+
+    npuWeb --> hbmPage
+    tools -->|"查询空闲环境"| main
+    repos -->|"issue / PR"| super
+  end
+
+  subgraph rightSide["右 · lmcat 预置测试框架"]
+    direction TB
+    lmcatWeb["Web Server<br/>现存，但可能需要重构"]
+    db["SQLite DB<br/>逐组合存放测试数据"]
+    lmcatMcp["MCP Server<br/>Agent Runtime 通过此 MCP Server 管理 YAMLs<br/>tool list：还没想好，大致是这样"]
+    cron["Cron Job<br/>git pull 新代码，查看是否有增量提交<br/>如果有增量提交，对每个提交跑一次<br/>Daily YAML List 中的测试"]
+
+    lmcatWeb <-->|"数据"| db
+    lmcatMcp --> yamls
+    cron --> daily
+
+    subgraph yamls["YAMLS = 环境变量 + 命令 + 参数组合"]
+      direction TB
+      modelNote["目前是这么建模<br/>后续如果看护的测试用例太多、覆盖不到，可以考虑更改建模<br/>比如也可以直接存脚本"]
+
+      subgraph vllm["vLLM 系列（vllm bench）"]
+        direction TB
+        v1["参数组合 1.yaml"]
+        v2["参数组合 2.yaml"]
+        vnote["不同参数组合有不同的测试目的"]
+      end
+
+      subgraph sglang["SGLang 系列（如果有，我没看过）"]
+        direction LR
+        b1["benchmark 1<br/>参数组合 1.yaml<br/>参数组合 2.yaml"]
+        b2["benchmark 2<br/>参数组合 1.yaml<br/>参数组合 2.yaml"]
+      end
+
+      subgraph official["LMCache 官方"]
+        direction LR
+        mrqa["multi-round-qa<br/>参数组合 1.yaml<br/>参数组合 2.yaml"]
+        mdqa["multi-doc-qa<br/>参数组合 1.yaml<br/>参数组合 2.yaml"]
+      end
+
+      more["还有更多种测试，逐步引入，例如 lm-eval"]
+    end
+
+    daily["维护一个 Daily YAMLs List<br/>这些是 lmcat 框架每次要跑的"]
+  end
+
+  lmcatPage <--> lmcatWeb
